@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include "common/microprofile.h"
 #include "common/settings.h"
@@ -247,13 +247,31 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height) {
 Frame* PresentWindow::GetRenderFrame() {
     MICROPROFILE_SCOPE(Vulkan_WaitPresent);
 
-    // Wait for free presentation frames
-    std::unique_lock lock{free_mutex};
-    free_cv.wait(lock, [this] { return !free_queue.empty(); });
+    Frame* frame = nullptr;
+    {
+        std::scoped_lock lock{free_mutex};
+        if (!free_queue.empty()) {
+            frame = free_queue.front();
+            free_queue.pop();
+        }
+    }
 
-    // Take the frame from the queue
-    Frame* frame = free_queue.front();
-    free_queue.pop();
+    // When every frame is waiting for presentation, the present thread is blocked (for example
+    // the window isn't shown, so a FIFO present waits for a refresh that comes rarely). Reuse the
+    // oldest of those frames instead of waiting, so emulation doesn't slow down to that rate.
+    if (!frame && use_present_thread) {
+        frame = TakeQueuedFrame();
+    }
+
+    if (!frame) {
+        // Wait for free presentation frames
+        std::unique_lock lock{free_mutex};
+        free_cv.wait(lock, [this] { return !free_queue.empty(); });
+
+        // Take the frame from the queue
+        frame = free_queue.front();
+        free_queue.pop();
+    }
 
     vk::Device device = instance.GetDevice();
     vk::Result result{};
@@ -295,6 +313,38 @@ void PresentWindow::Present(Frame* frame) {
         present_queue.push(frame);
         frame_cv.notify_one();
     });
+}
+
+Frame* PresentWindow::TakeQueuedFrame() {
+    Frame* frame = nullptr;
+    {
+        std::scoped_lock lock{queue_mutex};
+        if (present_queue.empty()) {
+            return nullptr;
+        }
+        frame = present_queue.front();
+        present_queue.pop();
+        frame_cv.notify_one();
+    }
+
+    // The frame's render_ready semaphore is signaled by its render submission and its
+    // present_done fence was reset for the present submission. Do what that submission would do
+    // to them, so the frame can be used like one that was presented.
+    static constexpr vk::PipelineStageFlags wait_stage_mask =
+        vk::PipelineStageFlagBits::eAllCommands;
+    const vk::SubmitInfo submit_info = {
+        .waitSemaphoreCount = 1u,
+        .pWaitSemaphores = &frame->render_ready,
+        .pWaitDstStageMask = &wait_stage_mask,
+    };
+    std::scoped_lock submit_lock{scheduler.submit_mutex};
+    try {
+        graphics_queue.submit(submit_info, frame->present_done);
+    } catch (vk::DeviceLostError& err) {
+        LOG_CRITICAL(Render_Vulkan, "Device lost while dropping a frame: {}", err.what());
+        UNREACHABLE();
+    }
+    return frame;
 }
 
 void PresentWindow::WaitPresent() {

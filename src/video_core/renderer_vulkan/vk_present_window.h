@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <atomic>
 #include <condition_variable>
@@ -71,6 +71,9 @@ private:
     void PresentThread(std::stop_token token);
 
     void CopyToSwapchain(Frame* frame);
+
+    /// Takes the oldest frame waiting for presentation back without presenting it.
+    Frame* TakeQueuedFrame();
 
     vk::RenderPass CreateRenderpass();
 
