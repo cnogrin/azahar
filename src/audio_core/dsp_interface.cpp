@@ -144,46 +144,98 @@ void DspInterface::PushSamples(std::span<const std::array<s16, 2>> samples) {
     }
 }
 
-void DspInterface::DrainFifoBacklog(std::size_t num_frames) {
+void DspInterface::DrainFifoBacklog(std::size_t num_frames, std::size_t missing_frames) {
     // The emulation thread produces a video frame of audio at a time, so the FIFO only needs enough
     // headroom to smooth those bursts. Audio that stays in the FIFO for a whole window without
     // being needed remains queued during a stall or at stream start. That extra data delays all
     // later audio by its length, for the entire session.
     constexpr std::size_t window_frames = native_sample_rate;
-    constexpr std::size_t kept_frames = native_sample_rate / 100;
+    constexpr s64 kept_frames = native_sample_rate / 100;
 
-    fifo_low_fill = std::min(fifo_low_fill, fifo.Size());
+    // While the FIFO is dry, count how far below empty it would have gone.
+    if (missing_frames == 0) {
+        fifo_deficit = 0;
+        fifo_flowing = true;
+    } else if (fifo_flowing) {
+        fifo_deficit += static_cast<s64>(missing_frames);
+    }
+    fifo_low_fill = std::min(fifo_low_fill, static_cast<s64>(fifo.Size()) - fifo_deficit);
     backlog_window_frames += num_frames;
     if (backlog_window_frames < window_frames) {
         return;
     }
-    if (pushed_frames.exchange(0, std::memory_order_relaxed) != 0) {
-        FollowSinkClock(fifo_low_fill > 2 * kept_frames ? kept_frames : fifo_low_fill);
+    const bool pushed = pushed_frames.exchange(0, std::memory_order_relaxed) != 0;
+    s64 lowest_fill = fifo_low_fill;
+    if (pushed) {
+        LearnFifoHeadroom(lowest_fill);
+    }
+    if (lowest_fill > fifo_headroom + 2 * kept_frames) {
+        const s64 excess = lowest_fill - fifo_headroom - kept_frames;
+        fifo.Pop(static_cast<std::size_t>(excess));
+        lowest_fill -= excess;
+        LOG_DEBUG(Audio, "Dropped {} frames of audio backlog", excess);
+    }
+    if (pushed) {
+        // Steer by the level the FIFO returns to between hiccups: the headroom covers those.
+        FollowSinkClock(previous_low_count > 0 ? std::max(lowest_fill, previous_low_fills[0])
+                                               : lowest_fill);
+        previous_low_fills = {lowest_fill, previous_low_fills[0]};
+        previous_low_count = std::min<std::size_t>(previous_low_count + 1, 2);
     } else {
         // Nothing came from the emulated DSP in this window (not started, or no sound at all):
         // there is no clock to follow, and the empty FIFO would read as emulation running behind.
         system.frame_limiter.SetAudioClockCorrection(0.0);
+        previous_low_count = 0;
+        fifo_flowing = false;
+        fifo_deficit = 0;
     }
-    if (fifo_low_fill > 2 * kept_frames) {
-        const std::size_t excess = fifo_low_fill - kept_frames;
-        fifo.Pop(excess);
-        LOG_DEBUG(Audio, "Dropped {} frames of audio backlog", excess);
-    }
-    fifo_low_fill = std::numeric_limits<std::size_t>::max();
+    fifo_low_fill = std::numeric_limits<s64>::max();
     backlog_window_frames = 0;
 }
 
-void DspInterface::FollowSinkClock(std::size_t lowest_fill) {
+void DspInterface::LearnFifoHeadroom(s64 lowest_fill) {
+    // A host hiccup (a slow frame, the emulation thread descheduled) delays the next burst of
+    // audio, and the FIFO dips below the level it otherwise returns to. The headroom covers the
+    // dips this host makes, the way WebRTC's NetEQ jitter buffer sizes itself: each sample is the
+    // delay against the best of the last 2 s, and the target is the 95th percentile of a histogram
+    // that forgets 1.7% per 0.5 s sample (about 30 s of memory), with a start weight of 2. Dips
+    // are capped at 25 ms, the lag the frame limiter catches up on.
+    constexpr s64 bucket_frames = native_sample_rate / 1000;
+    constexpr double quantile = 0.95;
+    constexpr double forget_factor = 0.983 * 0.983; // NetEQ's per 0.5 s, for 1 s windows
+    if (previous_low_count < 2) {
+        return;
+    }
+    const s64 reference = std::max(previous_low_fills[0], previous_low_fills[1]);
+    const s64 dip = std::max<s64>(reference - lowest_fill, 0);
+    const std::size_t bucket =
+        std::min(static_cast<std::size_t>((dip + bucket_frames - 1) / bucket_frames),
+                 dip_histogram.size() - 1);
+    dip_count++;
+    const double forget =
+        std::clamp(1.0 - 2.0 / static_cast<double>(dip_count + 1), 0.0, forget_factor);
+    for (double& share : dip_histogram) {
+        share *= forget;
+    }
+    dip_histogram[bucket] += 1.0 - forget;
+    std::size_t needed = 0;
+    double share = dip_histogram[0];
+    while (share < quantile && needed + 1 < dip_histogram.size()) {
+        share += dip_histogram[++needed];
+    }
+    fifo_headroom = base_headroom + static_cast<s64>(needed) * bucket_frames;
+}
+
+void DspInterface::FollowSinkClock(s64 lowest_fill) {
     // The emulator is paced by the host's clock, the sink plays at the sound device's. They always
     // differ a little (tens of ppm), so on its own the FIFO slowly drains (short underruns, where
     // the last frame is held) or fills up (more latency until the backlog is dropped). On hardware
     // the CPU, the screens and the DSP share one clock. Here, nudge the emulation speed so that the
-    // lowest point of the FIFO in each window stays just above empty.
-    constexpr double target_frames = native_sample_rate * 0.002; // 2 ms of headroom
-    constexpr double response_time = 2.0;                        // seconds, > 2x the window
-    constexpr double max_correction = 0.005;                     // 0.5% faster or slower
+    // lowest point of the FIFO in each window stays at the headroom.
+    constexpr double response_time = 2.0;    // seconds, > 2x the window
+    constexpr double max_correction = 0.005; // 0.5% faster or slower
     const double excess_seconds =
-        (static_cast<double>(lowest_fill) - target_frames) / native_sample_rate;
+        static_cast<double>(lowest_fill - fifo_headroom) / native_sample_rate;
     const double correction =
         std::clamp(-excess_seconds / response_time, -max_correction, max_correction);
     if (system.frame_limiter.GetDisplaySyncSpeed() > 0.0) {
@@ -340,7 +392,7 @@ void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
             resampling = false;
             frames_written += fifo.Pop(buffer, num_frames - frames_written);
         }
-        DrainFifoBacklog(num_frames);
+        DrainFifoBacklog(num_frames, num_frames - frames_written);
     }
 
     if (frames_written > 0) {

@@ -137,8 +137,9 @@ protected:
 private:
     void FlushResidualStretcherAudio();
     void OutputCallback(s16* buffer, std::size_t num_frames);
-    void DrainFifoBacklog(std::size_t num_frames);
-    void FollowSinkClock(std::size_t lowest_fill);
+    void DrainFifoBacklog(std::size_t num_frames, std::size_t missing_frames);
+    void LearnFifoHeadroom(s64 lowest_fill);
+    void FollowSinkClock(s64 lowest_fill);
     std::size_t ResampleFromFifo(s16* out, std::size_t num_frames, double ratio);
     void MixCsnd(std::span<std::array<s16, 2>> samples);
     void PushSamples(std::span<const std::array<s16, 2>> samples);
@@ -150,7 +151,15 @@ private:
     std::atomic<bool> flushing_time_stretcher = false;
     Common::RingBuffer<s16, 0x2000, 2> fifo;
     std::array<s16, 2> last_frame{};
-    std::size_t fifo_low_fill = std::numeric_limits<std::size_t>::max();
+    s64 fifo_low_fill = std::numeric_limits<s64>::max(); ///< Lowest this window, minus deficit
+    s64 fifo_deficit = 0;      ///< Frames the sink missed since the FIFO ran dry
+    bool fifo_flowing = false; ///< The FIFO served a whole callback since audio started
+    std::array<s64, 2> previous_low_fills{}; ///< Of the last two windows, newest first
+    std::size_t previous_low_count = 0;
+    std::array<double, 26> dip_histogram{}; ///< Share of windows per dip, 1 ms buckets
+    std::size_t dip_count = 0;
+    static constexpr s64 base_headroom = native_sample_rate * 2 / 1000; ///< 2 ms above empty
+    s64 fifo_headroom = base_headroom; ///< Lowest FIFO fill to keep, frames
     std::size_t backlog_window_frames = 0;
     std::atomic<std::size_t> pushed_frames = 0; ///< Pushed into the FIFO since the window started
     // While display sync runs emulation at the display's rate, audio is resampled to the sound
