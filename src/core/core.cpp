@@ -228,6 +228,11 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
         const u32 slot = save_state_slot;
         LOG_INFO(Core, "Begin save to slot {}", slot);
         try {
+            // Emulation stops while the state is written. Pause the sound output with it, so the
+            // audio FIFO doesn't run dry: its level control would take that for host jitter.
+            // (Loading needs no pause: it starts a new DSP and sound output.)
+            dsp_core->SetOutputPaused(true);
+            SCOPE_EXIT({ dsp_core->SetOutputPaused(false); });
             System::SaveState(slot);
             LOG_INFO(Core, "Save completed");
         } catch (const std::exception& e) {

@@ -133,7 +133,7 @@ void DspInterface::PushSamples(std::span<const std::array<s16, 2>> samples) {
         sink->PushSamples(samples.data(), samples.size());
     } else {
         fifo.Push(samples.data(), samples.size());
-        pushed_frames.fetch_add(samples.size(), std::memory_order_relaxed);
+        fifo_pushed.store(true, std::memory_order_relaxed);
     }
 
     auto video_dumper = system.GetVideoDumper();
@@ -164,7 +164,17 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames, std::size_t missing_
     if (backlog_window_frames < window_frames) {
         return;
     }
-    const bool pushed = pushed_frames.exchange(0, std::memory_order_relaxed) != 0;
+    const bool pushed = fifo_pushed.exchange(false, std::memory_order_relaxed);
+    // While the speed correction slows emulation down (or display sync's resampling reads faster),
+    // the level falls on purpose. Shift the earlier low points by that much, so the fall counts
+    // neither as a dip nor as the level to return to. A speed-up isn't certain (it needs host time
+    // the emulation may not have), and a rising level never reads as a dip.
+    const double slowdown =
+        std::min(system.frame_limiter.GetAudioClockCorrection() - resample_trim.load(), 0.0);
+    const s64 steered = std::llround(slowdown * static_cast<double>(backlog_window_frames));
+    for (s64& low : previous_low_fills) {
+        low += steered;
+    }
     s64 lowest_fill = fifo_low_fill;
     if (pushed) {
         LearnFifoHeadroom(lowest_fill);
@@ -172,7 +182,11 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames, std::size_t missing_
     if (lowest_fill > fifo_headroom + 2 * kept_frames) {
         const s64 excess = lowest_fill - fifo_headroom - kept_frames;
         fifo.Pop(static_cast<std::size_t>(excess));
+        // Dropping frames lowers the level for good: move the earlier low points down with it.
         lowest_fill -= excess;
+        for (s64& low : previous_low_fills) {
+            low -= excess;
+        }
         LOG_DEBUG(Audio, "Dropped {} frames of audio backlog", excess);
     }
     if (pushed) {
