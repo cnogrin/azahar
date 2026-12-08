@@ -4,9 +4,7 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <tuple>
@@ -28,15 +26,8 @@ constexpr u32 frame_size = 2 * sizeof(s16);
 
 // Buffer size asked of the PipeWire graph, in frames at 48 kHz: 256 = 5.3 ms. It's a request: the
 // graph runs at the smallest size any of its streams asks for, within the limits the system
-// configured, and PIPEWIRE_LATENCY overrides it. Other apps ask for this much too (cubeb's pulse
-// stream already pulls the graph to 256), and if the graph keeps missing cycles the sink asks for
-// twice as much, up to max_latency_frames.
-constexpr u32 initial_latency_frames = 256;
-constexpr u32 max_latency_frames = 2048;
-
-// Missed graph cycles within missed_cycles_window that make the sink ask for a larger buffer.
-constexpr int missed_cycles_limit = 3;
-constexpr u64 missed_cycles_window_ns = 10'000'000'000;
+// configured, and PIPEWIRE_LATENCY overrides it. The cubeb sink's pulse stream asks for the same.
+constexpr u32 latency_frames = 256;
 
 // libpipewire is loaded at runtime, so builds don't depend on it and fall back to other sinks on
 // systems without it.
@@ -70,7 +61,6 @@ struct PipeWireApi {
     decltype(&::pw_stream_dequeue_buffer) stream_dequeue_buffer;
     decltype(&::pw_stream_queue_buffer) stream_queue_buffer;
     decltype(&::pw_stream_state_as_string) stream_state_as_string;
-    decltype(&::pw_stream_update_properties) stream_update_properties;
 
     bool Load() {
         if (!library.IsLoaded()) {
@@ -112,7 +102,6 @@ struct PipeWireApi {
         get(stream_dequeue_buffer, "pw_stream_dequeue_buffer");
         get(stream_queue_buffer, "pw_stream_queue_buffer");
         get(stream_state_as_string, "pw_stream_state_as_string");
-        get(stream_update_properties, "pw_stream_update_properties");
         if (!ok) {
             return false;
         }
@@ -227,25 +216,11 @@ struct PipeWireSink::Impl {
     pw_stream* stream = nullptr;
     bool paused = false;
 
-    // Graph timing, used on the realtime thread to notice missed cycles (xruns).
-    spa_io_position* position = nullptr;
-    u64 last_cycle_ns = 0;
-    u64 last_cycle_length_ns = 0;
-    u64 missed_window_start_ns = 0;
-    int missed_cycles = 0;
-    std::atomic<bool> raising_latency = false;
-    bool adapt_latency = true;
-    std::atomic<u32> latency_frames = initial_latency_frames;
-
     std::function<void(s16*, std::size_t)> cb;
 
     static void OnStateChanged(void* data, pw_stream_state old, pw_stream_state state,
                                const char* error);
-    static void OnIoChanged(void* data, u32 id, void* area, u32 size);
     static void OnProcess(void* data);
-
-    void CheckMissedCycles();
-    void RaiseLatency();
 };
 
 PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<Impl>()) {
@@ -271,9 +246,6 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
         }
     }
 
-    // libpipewire applies PIPEWIRE_LATENCY over node.latency; leave that choice alone.
-    impl->adapt_latency = std::getenv("PIPEWIRE_LATENCY") == nullptr;
-
     impl->loop = pw.thread_loop_new("AzaharAudio", nullptr);
     if (!impl->loop) {
         LOG_CRITICAL(Audio_Sink, "pw_thread_loop_new failed");
@@ -283,7 +255,7 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
     pw_properties* props = pw.properties_new(
         PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Game",
         PW_KEY_APP_NAME, "Azahar", PW_KEY_NODE_NAME, "Azahar", PW_KEY_NODE_LATENCY,
-        fmt::format("{}/48000", initial_latency_frames).c_str(), nullptr);
+        fmt::format("{}/48000", latency_frames).c_str(), nullptr);
     if (!target.empty()) {
         pw.properties_set(props, PW_KEY_TARGET_OBJECT, target.c_str());
     }
@@ -291,7 +263,6 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
     static constexpr pw_stream_events stream_events = {
         .version = PW_VERSION_STREAM_EVENTS,
         .state_changed = &Impl::OnStateChanged,
-        .io_changed = &Impl::OnIoChanged,
         .process = &Impl::OnProcess,
     };
     // Takes ownership of props.
@@ -395,61 +366,8 @@ void PipeWireSink::Impl::OnStateChanged(void* data, pw_stream_state old, pw_stre
     }
 }
 
-void PipeWireSink::Impl::OnIoChanged(void* data, u32 id, void* area, u32 size) {
-    auto* impl = static_cast<Impl*>(data);
-    if (id == SPA_IO_Position) {
-        impl->position = static_cast<spa_io_position*>(area);
-    }
-}
-
-void PipeWireSink::Impl::CheckMissedCycles() {
-    if (!position || !adapt_latency || latency_frames >= max_latency_frames) {
-        return;
-    }
-    const spa_io_clock& clock = position->clock;
-    const u64 now = clock.nsec;
-    const u64 length = clock.rate.denom == 0
-                           ? 0
-                           : clock.duration * 1'000'000'000ULL * clock.rate.num / clock.rate.denom;
-    if (last_cycle_ns != 0 && now > last_cycle_ns && last_cycle_length_ns != 0) {
-        const u64 gap = now - last_cycle_ns;
-        // A gap of 1.5 to 20 cycles means the graph missed a cycle. Longer gaps are pauses.
-        if (gap > last_cycle_length_ns * 3 / 2 && gap < last_cycle_length_ns * 20) {
-            if (missed_cycles == 0 || now - missed_window_start_ns > missed_cycles_window_ns) {
-                missed_window_start_ns = now;
-                missed_cycles = 0;
-            }
-            if (++missed_cycles >= missed_cycles_limit && !raising_latency.exchange(true)) {
-                missed_cycles = 0;
-                // Properties can't be changed from the realtime thread.
-                pw_loop_invoke(
-                    pw->thread_loop_get_loop(loop),
-                    [](spa_loop*, bool, u32, const void*, size_t, void* user_data) {
-                        static_cast<Impl*>(user_data)->RaiseLatency();
-                        return 0;
-                    },
-                    0, nullptr, 0, false, this);
-            }
-        }
-    }
-    last_cycle_ns = now;
-    last_cycle_length_ns = length;
-}
-
-void PipeWireSink::Impl::RaiseLatency() {
-    latency_frames = std::min(latency_frames.load() * 2, max_latency_frames);
-    const std::string latency = fmt::format("{}/48000", latency_frames.load());
-    LOG_WARNING(Audio_Sink, "PipeWire graph is missing cycles, asking for {} frames instead",
-                latency);
-    const spa_dict_item item{PW_KEY_NODE_LATENCY, latency.c_str()};
-    const spa_dict dict{0, 1, &item};
-    pw->stream_update_properties(stream, &dict);
-    raising_latency = false;
-}
-
 void PipeWireSink::Impl::OnProcess(void* data) {
     auto* impl = static_cast<Impl*>(data);
-    impl->CheckMissedCycles();
     pw_buffer* buffer = impl->pw->stream_dequeue_buffer(impl->stream);
     if (!buffer) {
         return;
