@@ -329,6 +329,11 @@ if (ENABLE_VULKAN)
     target_link_libraries(citra_qt PRIVATE vulkan-headers)
 endif()
 
+if (UNIX AND NOT APPLE)
+    target_sources(citra_qt PRIVATE wayland_present_feedback.cpp wayland_present_feedback.h)
+    target_link_libraries(citra_qt PRIVATE ${CMAKE_DL_LIBS})
+endif()
+
 if (NOT WIN32)
     find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets)
     if(Qt6_VERSION VERSION_GREATER_EQUAL "6.10.0")

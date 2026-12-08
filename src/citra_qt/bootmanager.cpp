@@ -44,6 +44,8 @@
 #include "util/metal_util.h"
 #elif !defined(WIN32)
 #include <qpa/qplatformnativeinterface.h>
+#include "citra_qt/wayland_present_feedback.h"
+#define HAS_WAYLAND_PRESENT_FEEDBACK
 #endif
 
 static Frontend::WindowSystemType GetWindowSystemType();
@@ -304,6 +306,14 @@ public:
             static_cast<OpenGLSharedContext*>(context.get())->GetShareContext();
         QThread* gui_thread = QThread::currentThread();
         stop_presenting = false;
+#ifdef HAS_WAYLAND_PRESENT_FEEDBACK
+        // Display sync learns when frames reach the screen (only the main window's).
+        if (!is_secondary && GetWindowSystemType() == Frontend::WindowSystemType::Wayland) {
+            QPlatformNativeInterface* pni = QGuiApplication::platformNativeInterface();
+            wl_display = pni->nativeResourceForWindow("display", windowHandle());
+            wl_surface = pni->nativeResourceForWindow("surface", windowHandle());
+        }
+#endif
         present_thread.reset(QThread::create([this, gl_context, gui_thread] {
             Common::SetCurrentThreadName(is_secondary ? "SecondaryPresent" : "Present");
             while (!stop_presenting) {
@@ -311,6 +321,9 @@ public:
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
             }
+#ifdef HAS_WAYLAND_PRESENT_FEEDBACK
+            present_feedback.reset();
+#endif
             context->DoneCurrent();
             gl_context->moveToThread(gui_thread);
         }));
@@ -338,8 +351,26 @@ public:
         context->MakeCurrent();
         glBindFramebuffer(GL_DRAW_FRAMEBUFFER, 0);
         system.GPU().Renderer().TryPresent(100, is_secondary);
+#ifdef HAS_WAYLAND_PRESENT_FEEDBACK
+        if (wl_surface && Settings::values.use_display_sync.GetValue()) {
+            if (!present_feedback) {
+                present_feedback = std::make_unique<WaylandPresentFeedback>(
+                    wl_display, wl_surface, [this](s64 queued, s64 shown, s64 refresh) {
+                        system.frame_limiter.ReportPresentTiming(queued, shown, refresh);
+                    });
+            }
+            present_feedback->Request();
+        }
+#endif
         context->SwapBuffers();
         glFinish();
+#ifdef HAS_WAYLAND_PRESENT_FEEDBACK
+        if (present_feedback) {
+            present_feedback->Swapped(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
+        }
+#endif
         return true;
     }
 
@@ -361,6 +392,11 @@ private:
     std::atomic<bool> stop_presenting{false};
     Core::System& system;
     bool is_secondary;
+#ifdef HAS_WAYLAND_PRESENT_FEEDBACK
+    void* wl_display = nullptr;
+    void* wl_surface = nullptr;
+    std::unique_ptr<WaylandPresentFeedback> present_feedback;
+#endif
 };
 #endif
 

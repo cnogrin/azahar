@@ -317,7 +317,7 @@
       <item>
        <widget class="QCheckBox" name="toggle_display_sync">
         <property name="toolTip">
-         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Runs emulation at the display's refresh rate when it is close to the 3DS's (60, 120, 240 Hz) and starts each frame just in time for the next refresh. Lowers input latency by up to half a refresh. Game speed and audio pitch rise by about 0.3%. Vulkan only, needs a driver with VK_EXT_present_timing.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
+         <string>&lt;html&gt;&lt;head/&gt;&lt;body&gt;&lt;p&gt;Runs emulation at the display's refresh rate when it is close to the 3DS's (60, 120, 240 Hz) and starts each frame just in time for the next refresh. Lowers input latency by up to half a refresh. Game speed and audio pitch rise by about 0.3%. Needs Vulkan with a driver that has VK_EXT_present_timing, or OpenGL on Wayland.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;</string>
         </property>
         <property name="text">
          <string>Sync to display refresh</string>
