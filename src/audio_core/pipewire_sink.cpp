@@ -24,11 +24,6 @@ namespace {
 
 constexpr u32 frame_size = 2 * sizeof(s16);
 
-// Buffer size asked of the PipeWire graph, in frames at 48 kHz: 256 = 5.3 ms. It's a request: the
-// graph runs at the smallest size any of its streams asks for, within the limits the system
-// configured, and PIPEWIRE_LATENCY overrides it. The cubeb sink's pulse stream asks for the same.
-constexpr u32 latency_frames = 256;
-
 // libpipewire is loaded at runtime, so builds don't depend on it and fall back to other sinks on
 // systems without it.
 struct PipeWireApi {
@@ -252,10 +247,15 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
         return;
     }
 
-    pw_properties* props = pw.properties_new(
-        PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Playback", PW_KEY_MEDIA_ROLE, "Game",
-        PW_KEY_APP_NAME, "Azahar", PW_KEY_NODE_NAME, "Azahar", PW_KEY_NODE_LATENCY,
-        fmt::format("{}/48000", latency_frames).c_str(), nullptr);
+    pw_properties* props = pw.properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY,
+                                             "Playback", PW_KEY_MEDIA_ROLE, "Game", PW_KEY_APP_NAME,
+                                             "Azahar", PW_KEY_NODE_NAME, "Azahar", nullptr);
+    // Ask for the same buffer as the cubeb sink, like SDL asks for its buffer size. PipeWire's own
+    // minimum is far below it. It's a request: the graph runs at the smallest size any of its
+    // streams asks for (a power of two, 512 frames at 48 kHz for this one), within the limits the
+    // system configured, and PIPEWIRE_LATENCY overrides it.
+    pw.properties_set(props, PW_KEY_NODE_LATENCY,
+                      fmt::format("{}/{}", min_buffer_frames, native_sample_rate).c_str());
     if (!target.empty()) {
         pw.properties_set(props, PW_KEY_TARGET_OBJECT, target.c_str());
     }

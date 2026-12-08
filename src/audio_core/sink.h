@@ -11,6 +11,10 @@ namespace AudioCore {
 
 constexpr char auto_device_name[] = "Auto";
 
+/// Smallest buffer a sink asks its backend for, in frames at the native rate (15.6 ms). A backend
+/// with a larger safe minimum gets that instead.
+constexpr u32 min_buffer_frames = 512;
+
 /**
  * This class is an interface for an audio sink. An audio sink accepts samples in stereo signed
  * PCM16 format to be output. Sinks *do not* handle resampling and expect the correct sample rate.
