@@ -276,6 +276,7 @@ private:
         s64 margin_floor = 0; ///< Largest margin that missed a vblank, plus safety
         bool probing = true;  ///< Lowering the margin quickly until the first miss
         s64 last_raise = 0;   ///< When the margin was last raised (later frames use it)
+        s64 replaced = 0;     ///< Queued time of a present that was replaced, judged with the next
         s64 target = 0;       ///< Vblank targeted by the frame being emulated, 0 if not synced
         u64 hits = 0;
         u64 misses = 0;

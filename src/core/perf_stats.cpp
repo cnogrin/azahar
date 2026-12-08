@@ -345,34 +345,28 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
             ds.period = ds.pending_refresh;
         }
     }
-    for (const auto& report : ds.reports) {
-        ds.last_report = now_ns;
-        if (report.shown != 0) {
-            ds.vblank = std::max(ds.vblank, report.shown);
-        }
-        // The frame is the one whose emulation started last before the present was queued.
+    // The frame is the one whose emulation started last before the present was queued.
+    const auto frame_of = [&ds](s64 queued) -> const DisplaySync::Frame* {
         const DisplaySync::Frame* frame = nullptr;
         for (const auto& f : ds.frames) {
-            if (f.wake != 0 && f.wake <= report.queued && (!frame || f.wake > frame->wake)) {
+            if (f.wake != 0 && f.wake <= queued && (!frame || f.wake > frame->wake)) {
                 frame = &f;
             }
         }
-        if (!frame || report.queued - frame->wake > 100'000'000) {
-            continue;
-        }
-        ds.queue_delays[ds.queue_delay_pos++ % ds.queue_delays.size()] =
-            report.queued - frame->wake;
-        if (frame->target == 0) {
-            if (report.shown != 0) {
+        return frame && queued - frame->wake <= 100'000'000 ? frame : nullptr;
+    };
+    const auto judge = [&](const DisplaySync::Frame& frame, s64 queued, s64 shown) {
+        if (frame.target == 0) {
+            if (shown != 0) {
                 ds.warmup_reports++;
             }
-            continue;
+            return;
         }
         // How long before the compositor's deadline it stops taking frames is not known (and it
         // moves): start early, lower the margin until a frame misses its vblank, then keep it a
         // bit above that frame's slack, and only let it creep back down very slowly.
-        const s64 slack = frame->target - report.queued;
-        const bool on_time = report.shown != 0 && report.shown <= frame->target + ds.period / 2;
+        const s64 slack = frame.target - queued;
+        const bool on_time = shown != 0 && shown <= frame.target + ds.period / 2;
         if (on_time) {
             ds.hits++;
             ds.margin_floor -= 50;
@@ -382,12 +376,39 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
             ds.probing = false;
             ds.margin_floor = std::max(ds.margin_floor, slack + 750'000);
             // Frames started before the last raise were timed with the old margin.
-            if (frame->wake > ds.last_raise) {
+            if (frame.wake > ds.last_raise) {
                 ds.margin = std::max(ds.margin + 1'000'000, ds.margin_floor);
                 ds.last_raise = now_ns;
             }
         }
         ds.margin = std::max<s64>(ds.margin, 500'000);
+    };
+    for (const auto& report : ds.reports) {
+        ds.last_report = now_ns;
+        if (report.shown != 0) {
+            ds.vblank = std::max(ds.vblank, report.shown);
+        }
+        const DisplaySync::Frame* frame = frame_of(report.queued);
+        // A present that was never shown was replaced by the next one, this one. If this one is a
+        // later present of the same frame (early frame presentation, or a second swap in the
+        // frame), the frame didn't miss: this present tells whether it made its vblank.
+        if (ds.replaced != 0) {
+            const DisplaySync::Frame* replaced_frame = frame_of(ds.replaced);
+            if (replaced_frame && replaced_frame != frame) {
+                judge(*replaced_frame, ds.replaced, 0);
+            }
+            ds.replaced = 0;
+        }
+        if (!frame) {
+            continue;
+        }
+        ds.queue_delays[ds.queue_delay_pos++ % ds.queue_delays.size()] =
+            report.queued - frame->wake;
+        if (report.shown == 0) {
+            ds.replaced = report.queued;
+            continue;
+        }
+        judge(*frame, report.queued, report.shown);
     }
 
     constexpr double content_ns = 1e9 * static_cast<double>(VideoCore::FRAME_TICKS) /
