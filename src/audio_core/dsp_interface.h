@@ -159,7 +159,7 @@ private:
     static constexpr s64 base_headroom = native_sample_rate * 2 / 1000; ///< 2 ms above empty
     s64 fifo_headroom = base_headroom; ///< Lowest FIFO fill to keep, frames
     std::size_t backlog_window_frames = 0;
-    std::atomic<std::size_t> pushed_frames = 0; ///< Pushed into the FIFO since the window started
+    std::atomic<bool> fifo_pushed = false; ///< Audio was pushed since the window started
     TimeStretcher time_stretcher;
     std::mutex sink_mutex;
     std::unique_ptr<Sink> sink;
