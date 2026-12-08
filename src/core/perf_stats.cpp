@@ -369,20 +369,52 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
         const bool on_time = shown != 0 && shown <= frame.target + ds.period / 2;
         if (on_time) {
             ds.hits++;
+            // A run of misses that took more than one raise: the compositor's deadline jumped
+            // (a window opening or moving, a slow composite), it wasn't this margin being a
+            // little short. KWin raises its render time estimate at once and lets it fall back
+            // with a 6 s time constant (RenderJournal), so after that long without a miss, forget
+            // the floor that run set and probe down again. A miss itself makes KWin's deadline
+            // jump, so a re-probe usually ends in such a run too: probe again only if this one
+            // found the deadline lower by more than a raise.
+            if (ds.streak_raises > 1 &&
+                (!ds.streak_reprobing || ds.streak_edge < ds.reprobe_edge - 1'000'000)) {
+                ds.reprobe_at = now_ns + 6'000'000'000;
+                ds.reprobe_floor = ds.streak_floor;
+                ds.reprobe_edge = ds.streak_edge;
+            }
+            ds.streak_misses = 0;
+            ds.streak_raises = 0;
+            if (ds.reprobe_at != 0 && now_ns >= ds.reprobe_at) {
+                ds.margin_floor = ds.reprobe_floor;
+                ds.probing = true;
+                ds.reprobing = true;
+                ds.reprobe_at = 0;
+            }
             ds.margin_floor -= 50;
             ds.margin = std::max(ds.margin - (ds.probing ? 20'000 : 1'000), ds.margin_floor);
+            if (ds.margin == ds.margin_floor) {
+                ds.reprobing = false; // Back down to the old floor without a miss
+            }
         } else if (slack <= 0) {
             // Queued after its vblank: emulation ran longer than planned. The queue delay (the
             // slowest recent frame) covers that, the margin is only for the compositor's deadline.
             ds.misses++;
         } else {
             ds.misses++;
+            if (ds.streak_misses++ == 0) {
+                ds.streak_floor = ds.margin_floor;
+                ds.streak_edge = slack;
+                ds.streak_reprobing = ds.reprobing;
+                ds.reprobing = false;
+            }
+            ds.reprobe_at = 0;
             ds.probing = false;
             ds.margin_floor = std::max(ds.margin_floor, slack + 750'000);
             // Frames started before the last raise were timed with the old margin.
             if (frame.wake > ds.last_raise) {
                 ds.margin = std::max(ds.margin + 1'000'000, ds.margin_floor);
                 ds.last_raise = now_ns;
+                ds.streak_raises++;
             }
         }
         ds.margin = std::max<s64>(ds.margin, 500'000);
