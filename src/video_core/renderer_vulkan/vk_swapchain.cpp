@@ -211,19 +211,23 @@ void Swapchain::SetPresentMode() {
         return;
     }
 
-    const auto frame_limit = Settings::GetFrameLimit();
-
-    // If vsync is enabled attempt to use mailbox mode in case the user wants to speedup/slowdown
-    // the game. If mailbox is not available use immediate and warn about it.
-    if (use_vsync &&
-        (frame_limit > 100 || frame_limit == 0 || low_refresh_rate)) { // 0 = unthrottled
-        present_mode = has_mailbox ? vk::PresentModeKHR::eMailbox : vk::PresentModeKHR::eImmediate;
-        if (!has_mailbox) {
-            LOG_WARNING(
-                Render_Vulkan,
-                "Vsync enabled while frame limiting and no mailbox support, expect tearing");
-        }
+    // With vsync, prefer mailbox: it doesn't tear and shows the newest frame at the next refresh.
+    // Fifo queues every frame instead. Once its queue has filled (the window wasn't shown yet,
+    // was hidden, or emulation caught up after a stall), it only drains as fast as the display
+    // outruns emulation, e.g. one frame every ~6 s for 59.83 fps on a 60 Hz display, and each
+    // queued frame adds a refresh of latency until then.
+    if (has_mailbox) {
+        present_mode = vk::PresentModeKHR::eMailbox;
         return;
+    }
+
+    // Without mailbox, use immediate in case the user wants to speedup/slowdown the game, and
+    // warn about it.
+    const auto frame_limit = Settings::GetFrameLimit();
+    if (frame_limit > 100 || frame_limit == 0 || low_refresh_rate) { // 0 = unthrottled
+        present_mode = vk::PresentModeKHR::eImmediate;
+        LOG_WARNING(Render_Vulkan,
+                    "Vsync enabled while frame limiting and no mailbox support, expect tearing");
     }
 }
 
