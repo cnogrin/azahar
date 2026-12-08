@@ -150,6 +150,7 @@ private:
     std::array<s16, 2> last_frame{};
     std::size_t fifo_low_fill = std::numeric_limits<std::size_t>::max();
     std::size_t backlog_window_frames = 0;
+    std::atomic<std::size_t> pushed_frames = 0; ///< Pushed into the FIFO since the window started
     TimeStretcher time_stretcher;
     std::mutex sink_mutex;
     std::unique_ptr<Sink> sink;
