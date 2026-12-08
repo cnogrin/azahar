@@ -371,6 +371,10 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
             ds.hits++;
             ds.margin_floor -= 50;
             ds.margin = std::max(ds.margin - (ds.probing ? 20'000 : 1'000), ds.margin_floor);
+        } else if (slack <= 0) {
+            // Queued after its vblank: emulation ran longer than planned. The queue delay (the
+            // slowest recent frame) covers that, the margin is only for the compositor's deadline.
+            ds.misses++;
         } else {
             ds.misses++;
             ds.probing = false;
