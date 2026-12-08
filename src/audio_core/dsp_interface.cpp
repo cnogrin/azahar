@@ -133,6 +133,7 @@ void DspInterface::PushSamples(std::span<const std::array<s16, 2>> samples) {
         sink->PushSamples(samples.data(), samples.size());
     } else {
         fifo.Push(samples.data(), samples.size());
+        pushed_frames.fetch_add(samples.size(), std::memory_order_relaxed);
     }
 
     auto video_dumper = system.GetVideoDumper();
@@ -156,7 +157,13 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames) {
     if (backlog_window_frames < window_frames) {
         return;
     }
-    FollowSinkClock(fifo_low_fill > 2 * kept_frames ? kept_frames : fifo_low_fill);
+    if (pushed_frames.exchange(0, std::memory_order_relaxed) != 0) {
+        FollowSinkClock(fifo_low_fill > 2 * kept_frames ? kept_frames : fifo_low_fill);
+    } else {
+        // Nothing came from the emulated DSP in this window (not started, or no sound at all):
+        // there is no clock to follow, and the empty FIFO would read as emulation running behind.
+        system.frame_limiter.SetAudioClockCorrection(0.0);
+    }
     if (fifo_low_fill > 2 * kept_frames) {
         const std::size_t excess = fifo_low_fill - kept_frames;
         fifo.Pop(excess);

@@ -152,6 +152,7 @@ private:
     std::array<s16, 2> last_frame{};
     std::size_t fifo_low_fill = std::numeric_limits<std::size_t>::max();
     std::size_t backlog_window_frames = 0;
+    std::atomic<std::size_t> pushed_frames = 0; ///< Pushed into the FIFO since the window started
     // While display sync runs emulation at the display's rate, audio is resampled to the sound
     // device instead of steering the emulation speed.
     std::atomic<double> resample_trim{0.0};
