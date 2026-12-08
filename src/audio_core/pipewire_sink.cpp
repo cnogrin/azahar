@@ -129,12 +129,12 @@ struct OutputDevice {
     std::string description; ///< node.description, shown to the user
 };
 
-/// Connects to the PipeWire server and lists its audio outputs. Returns false if no server answers.
-bool ListOutputDevices(const PipeWireApi& pw, std::vector<OutputDevice>& devices) {
+/// Connects to the PipeWire server and lists its audio outputs. Empty if no server answers.
+std::vector<OutputDevice> ListOutputDevices(const PipeWireApi& pw) {
     struct State {
         const PipeWireApi* pw;
         pw_main_loop* loop;
-        std::vector<OutputDevice>* devices;
+        std::vector<OutputDevice> devices;
         int pending;
     };
 
@@ -153,7 +153,7 @@ bool ListOutputDevices(const PipeWireApi& pw, std::vector<OutputDevice>& devices
                     return;
                 }
                 const char* description = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
-                state->devices->push_back({name, description ? description : name});
+                state->devices.push_back({name, description ? description : name});
             },
     };
     static constexpr pw_core_events core_events = {
@@ -176,13 +176,12 @@ bool ListOutputDevices(const PipeWireApi& pw, std::vector<OutputDevice>& devices
 
     pw_main_loop* loop = pw.main_loop_new(nullptr);
     if (!loop) {
-        return false;
+        return {};
     }
+    State state{&pw, loop, {}, 0};
     pw_context* context = pw.context_new(pw.main_loop_get_loop(loop), nullptr, 0);
     pw_core* core = context ? pw.context_connect(context, nullptr, 0) : nullptr;
-    const bool connected = core != nullptr;
-    if (connected) {
-        State state{&pw, loop, &devices, 0};
+    if (core) {
         spa_hook core_listener{};
         spa_hook registry_listener{};
         pw_registry* registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
@@ -200,7 +199,7 @@ bool ListOutputDevices(const PipeWireApi& pw, std::vector<OutputDevice>& devices
         pw.context_destroy(context);
     }
     pw.main_loop_destroy(loop);
-    return connected;
+    return std::move(state.devices);
 }
 
 } // Anonymous namespace
@@ -228,8 +227,7 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
 
     std::string target;
     if (device_id != auto_device_name && !device_id.empty()) {
-        std::vector<OutputDevice> devices;
-        ListOutputDevices(pw, devices);
+        const auto devices = ListOutputDevices(pw);
         const auto it = std::find_if(devices.begin(), devices.end(), [&](const auto& device) {
             return device.description == device_id;
         });
@@ -250,10 +248,10 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
     pw_properties* props = pw.properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY,
                                              "Playback", PW_KEY_MEDIA_ROLE, "Game", PW_KEY_APP_NAME,
                                              "Azahar", PW_KEY_NODE_NAME, "Azahar", nullptr);
-    // Ask for the same buffer as the cubeb sink, like SDL asks for its buffer size. PipeWire's own
-    // minimum is far below it. It's a request: the graph runs at the smallest size any of its
-    // streams asks for (a power of two, 512 frames at 48 kHz for this one), within the limits the
-    // system configured, and PIPEWIRE_LATENCY overrides it.
+    // Ask for min_buffer_frames, as SDL asks for its buffer size. PipeWire's own minimum is far
+    // below it. It's a request: the graph runs at the smallest size any of its streams asks for (a
+    // power of two, 512 frames at 48 kHz for this one), within the limits the system configured,
+    // and PIPEWIRE_LATENCY overrides it.
     pw.properties_set(props, PW_KEY_NODE_LATENCY,
                       fmt::format("{}/{}", min_buffer_frames, native_sample_rate).c_str());
     if (!target.empty()) {
@@ -287,9 +285,8 @@ PipeWireSink::PipeWireSink(std::string_view device_id) : impl(std::make_unique<I
         spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info),
     };
 
-    // The stream stays inactive until SetCallback, so the callback isn't replaced while it runs.
-    // RT_PROCESS: the graph's realtime thread asks for each block when it needs it, with no extra
-    // hop through the thread loop.
+    // INACTIVE: no process calls until SetCallback. RT_PROCESS: the graph's realtime thread asks
+    // for each block when it needs it, with no extra hop through the thread loop.
     const auto flags =
         static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS |
                                      PW_STREAM_FLAG_RT_PROCESS | PW_STREAM_FLAG_INACTIVE);
@@ -334,8 +331,8 @@ void PipeWireSink::SetCallback(std::function<void(s16*, std::size_t)> cb) {
         return;
     }
     const PipeWireApi& pw = *impl->pw;
-    // The stream is connected inactive and only activated here, so the realtime thread isn't
-    // running the callback while it's assigned.
+    // Azahar sets the callback before the stream is first active. On a later call, deactivating
+    // waits until the realtime thread is out of the callback (PipeWire 0.3.50 and newer).
     pw.thread_loop_lock(impl->loop);
     pw.stream_set_active(impl->stream, false);
     impl->cb = std::move(cb);
@@ -393,14 +390,11 @@ void PipeWireSink::Impl::OnProcess(void* data) {
 }
 
 std::vector<std::string> ListPipeWireSinkDevices() {
-    const PipeWireApi* pw = GetApi();
-    std::vector<OutputDevice> devices;
-    if (pw) {
-        ListOutputDevices(*pw, devices);
-    }
     std::vector<std::string> names;
-    for (const auto& device : devices) {
-        names.push_back(device.description);
+    if (const PipeWireApi* pw = GetApi()) {
+        for (auto& device : ListOutputDevices(*pw)) {
+            names.push_back(std::move(device.description));
+        }
     }
     return names;
 }
