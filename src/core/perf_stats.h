@@ -190,7 +190,9 @@ private:
 
 class FrameLimiter {
 public:
-    using Clock = std::chrono::high_resolution_clock;
+    // Intervals need a steady clock: high_resolution_clock is the adjustable wall clock in
+    // libstdc++ (Linux, MinGW builds), and a clock change would make the limiter stall or rush.
+    using Clock = std::chrono::steady_clock;
 
     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
 
@@ -232,8 +234,9 @@ private:
     /// Walltime at the last limiter invocation
     Clock::time_point previous_walltime = Clock::now();
 
-    /// Accumulated difference between walltime and emulated time
-    std::chrono::microseconds frame_limiting_delta_err{0};
+    /// Accumulated difference between walltime and emulated time. Kept in nanoseconds: rounding
+    /// each frame's times to whole microseconds lost ~1 us per frame (emulation ran ~70 ppm slow).
+    std::chrono::nanoseconds frame_limiting_delta_err{0};
 
     /// Whether to use frame advancing (i.e. frame by frame)
     std::atomic_bool frame_advancing_enabled;
