@@ -129,6 +129,12 @@ RendererVulkan::RendererVulkan(Core::System& system, Pica::PicaCore& pica_,
     CompileShaders();
     BuildLayouts();
     BuildPipelines();
+#ifndef HAVE_LIBRETRO
+    main_present_window.SetPresentTimingCallback(
+        [&limiter = system.frame_limiter](s64 queued, s64 shown, s64 refresh) {
+            limiter.ReportPresentTiming(queued, shown, refresh);
+        });
+#endif
     if (secondary_window) {
         secondary_present_window_ptr = std::make_unique<PresentWindow>(
             *secondary_window, instance, scheduler, IsLowRefreshRate());

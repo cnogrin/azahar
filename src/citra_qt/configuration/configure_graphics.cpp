@@ -144,6 +144,7 @@ void ConfigureGraphics::SetConfiguration() {
     ui->toggle_accurate_mul->setChecked(Settings::values.shaders_accurate_mul.GetValue());
     ui->toggle_disk_shader_cache->setChecked(Settings::values.use_disk_shader_cache.GetValue());
     ui->toggle_vsync->setChecked(Settings::values.use_vsync.GetValue());
+    ui->toggle_display_sync->setChecked(Settings::values.use_display_sync.GetValue());
     ui->toggle_limit_frames_ahead_of_gpu->setChecked(
         Settings::values.use_limit_frames_ahead_of_gpu.GetValue());
     ui->toggle_skip_duplicate_frames->setChecked(
@@ -184,6 +185,8 @@ void ConfigureGraphics::ApplyConfiguration() {
                                              ui->toggle_disk_shader_cache, use_disk_shader_cache);
     ConfigurationShared::ApplyPerGameSetting(&Settings::values.use_vsync, ui->toggle_vsync,
                                              use_vsync);
+    ConfigurationShared::ApplyPerGameSetting(&Settings::values.use_display_sync,
+                                             ui->toggle_display_sync, use_display_sync);
     ConfigurationShared::ApplyPerGameSetting(&Settings::values.use_skip_duplicate_frames,
                                              ui->toggle_skip_duplicate_frames,
                                              use_skip_duplicate_frames);
@@ -218,6 +221,7 @@ void ConfigureGraphics::SetupPerGameUI() {
             Settings::values.use_disk_shader_cache.UsingGlobal());
         ui->toggle_vsync->setEnabled(ui->toggle_vsync->isEnabled() &&
                                      Settings::values.use_vsync.UsingGlobal());
+        ui->toggle_display_sync->setEnabled(Settings::values.use_display_sync.UsingGlobal());
         ui->toggle_skip_duplicate_frames->setEnabled(
             ui->toggle_skip_duplicate_frames->isEnabled() &&
             Settings::values.use_skip_duplicate_frames.UsingGlobal());
@@ -266,6 +270,8 @@ void ConfigureGraphics::SetupPerGameUI() {
                                             use_disk_shader_cache);
     ConfigurationShared::SetColoredTristate(ui->toggle_vsync, Settings::values.use_vsync,
                                             use_vsync);
+    ConfigurationShared::SetColoredTristate(ui->toggle_display_sync,
+                                            Settings::values.use_display_sync, use_display_sync);
     ConfigurationShared::SetColoredTristate(ui->toggle_skip_duplicate_frames,
                                             Settings::values.use_skip_duplicate_frames,
                                             use_skip_duplicate_frames);

@@ -3,7 +3,11 @@
 // Refer to the LICENSE.txt file included.
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <cstddef>
+#include <cstring>
+#include <numbers>
 #include <vector>
 #include "audio_core/dsp_interface.h"
 #include "audio_core/sink.h"
@@ -173,8 +177,116 @@ void DspInterface::FollowSinkClock(std::size_t lowest_fill) {
     constexpr double max_correction = 0.005;                     // 0.5% faster or slower
     const double excess_seconds =
         (static_cast<double>(lowest_fill) - target_frames) / native_sample_rate;
-    system.frame_limiter.SetAudioClockCorrection(
-        std::clamp(-excess_seconds / response_time, -max_correction, max_correction));
+    const double correction =
+        std::clamp(-excess_seconds / response_time, -max_correction, max_correction);
+    if (system.frame_limiter.GetDisplaySyncSpeed() > 0.0) {
+        // Display sync sets the emulation speed: follow the sound device by resampling instead.
+        system.frame_limiter.SetAudioClockCorrection(0.0);
+        resample_trim = -correction;
+        return;
+    }
+    resample_trim = 0.0;
+    system.frame_limiter.SetAudioClockCorrection(correction);
+}
+
+namespace {
+// Windowed-sinc resampler for small rate changes (display sync, ratio within ~0.5% of 1).
+constexpr std::size_t ResampleTaps = 16;
+constexpr std::size_t ResampleHistory = ResampleTaps / 2 - 1; ///< Frames kept before position 0
+constexpr std::size_t ResamplePhases = 256;
+
+/// Kaiser-windowed sinc, cutoff at the input's Nyquist frequency, one row per fractional position,
+/// each row normalised to unity gain.
+const auto& ResampleTable() {
+    static const auto table = [] {
+        std::array<std::array<float, ResampleTaps>, ResamplePhases + 1> rows{};
+        constexpr double beta = 6.0;
+        const auto bessel_i0 = [](double x) {
+            double sum = 1.0;
+            double term = 1.0;
+            for (int k = 1; k < 32; k++) {
+                term *= (x / (2.0 * k)) * (x / (2.0 * k));
+                sum += term;
+            }
+            return sum;
+        };
+        constexpr double half = ResampleTaps / 2.0;
+        for (std::size_t p = 0; p <= ResamplePhases; p++) {
+            const double frac = static_cast<double>(p) / ResamplePhases;
+            double sum = 0.0;
+            std::array<double, ResampleTaps> w{};
+            for (std::size_t k = 0; k < ResampleTaps; k++) {
+                const double d =
+                    static_cast<double>(k) - static_cast<double>(ResampleHistory) - frac;
+                const double sinc =
+                    d == 0.0 ? 1.0 : std::sin(std::numbers::pi * d) / (std::numbers::pi * d);
+                const double r = d / half;
+                const double window =
+                    std::abs(r) >= 1.0 ? 0.0 : bessel_i0(beta * std::sqrt(1.0 - r * r));
+                w[k] = sinc * window;
+                sum += w[k];
+            }
+            for (std::size_t k = 0; k < ResampleTaps; k++) {
+                rows[p][k] = static_cast<float>(w[k] / sum);
+            }
+        }
+        return rows;
+    }();
+    return table;
+}
+} // namespace
+
+std::size_t DspInterface::ResampleFromFifo(s16* out, std::size_t num_frames, double ratio) {
+    // resample_buf holds ResampleHistory frames before the read position (0), then the frame at it
+    // and later ones. Output frame i is at position resample_pos + i * ratio.
+    if (num_frames == 0) {
+        return 0;
+    }
+    const auto& table = ResampleTable();
+    const double end = resample_pos + static_cast<double>(num_frames) * ratio;
+    const std::size_t needed =
+        static_cast<std::size_t>(resample_pos + static_cast<double>(num_frames - 1) * ratio) +
+        ResampleTaps;
+    const std::size_t have = resample_buf.size() / 2;
+    if (have < needed) {
+        resample_buf.resize(2 * needed);
+        const std::size_t popped = fifo.Pop(resample_buf.data() + 2 * have, needed - have);
+        if (popped < needed - have) {
+            // Underrun: play what there is unchanged and start over after it.
+            const std::size_t total = have + popped;
+            const std::size_t played = std::min(total - ResampleHistory, num_frames);
+            std::memcpy(out, resample_buf.data() + 2 * ResampleHistory, played * 2 * sizeof(s16));
+            const std::size_t last = ResampleHistory + played - 1;
+            const std::array<s16, 2> frame{resample_buf[2 * last], resample_buf[2 * last + 1]};
+            resample_buf.clear();
+            for (std::size_t k = 0; k <= ResampleHistory; k++) {
+                resample_buf.insert(resample_buf.end(), frame.begin(), frame.end());
+            }
+            resample_pos = 0.0;
+            return played;
+        }
+    }
+    for (std::size_t i = 0; i < num_frames; i++) {
+        const double x = resample_pos + static_cast<double>(i) * ratio;
+        const auto j = static_cast<std::size_t>(x);
+        const double phase = (x - static_cast<double>(j)) * ResamplePhases;
+        const auto p = static_cast<std::size_t>(phase);
+        const auto pf = static_cast<float>(phase - static_cast<double>(p));
+        const s16* in = resample_buf.data() + 2 * j;
+        float left = 0.0f;
+        float right = 0.0f;
+        for (std::size_t k = 0; k < ResampleTaps; k++) {
+            const float w = table[p][k] + (table[p + 1][k] - table[p][k]) * pf;
+            left += w * in[2 * k];
+            right += w * in[2 * k + 1];
+        }
+        out[2 * i] = static_cast<s16>(std::clamp(std::lround(left), -0x8000l, 0x7FFFl));
+        out[2 * i + 1] = static_cast<s16>(std::clamp(std::lround(right), -0x8000l, 0x7FFFl));
+    }
+    const auto consumed = static_cast<std::size_t>(end);
+    resample_pos = end - static_cast<double>(consumed);
+    resample_buf.erase(resample_buf.begin(), resample_buf.begin() + 2 * consumed);
+    return num_frames;
 }
 
 void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
@@ -204,7 +316,23 @@ void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
             // so that they do not bleed into the next time the stretcher is enabled.
             time_stretcher.Clear();
         }
-        frames_written += fifo.Pop(buffer, num_frames - frames_written);
+        const double sync_speed = system.frame_limiter.GetDisplaySyncSpeed();
+        if (sync_speed > 0.0) {
+            if (!resampling) {
+                resampling = true;
+                resample_pos = 0.0;
+                resample_buf.clear();
+                for (std::size_t k = 0; k <= ResampleHistory; k++) {
+                    resample_buf.insert(resample_buf.end(), last_frame.begin(), last_frame.end());
+                }
+            }
+            frames_written +=
+                ResampleFromFifo(buffer + 2 * frames_written, num_frames - frames_written,
+                                 sync_speed * (1.0 + resample_trim.load()));
+        } else {
+            resampling = false;
+            frames_written += fifo.Pop(buffer, num_frames - frames_written);
+        }
         DrainFifoBacklog(num_frames);
     }
 

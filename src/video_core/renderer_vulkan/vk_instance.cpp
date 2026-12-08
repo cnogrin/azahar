@@ -453,6 +453,37 @@ bool Instance::CreateDevice() {
     const bool is_intel_windows = driver_id == vk::DriverIdKHR::eIntelProprietaryWindows;
 
     add_extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+
+#ifndef HAVE_LIBRETRO
+    // Display sync needs to know when presents reach the screen (VK_EXT_present_timing). Feature
+    // structures from the Vulkan 1.4.363 headers, the bundled ones predate the extension.
+    struct PresentId2Features {
+        VkStructureType sType;
+        void* pNext;
+        VkBool32 presentId2;
+    };
+    struct PresentTimingFeatures {
+        VkStructureType sType;
+        void* pNext;
+        VkBool32 presentTiming;
+        VkBool32 presentAtAbsoluteTime;
+        VkBool32 presentAtRelativeTime;
+    };
+    constexpr auto STYPE_PRESENT_TIMING_FEATURES = static_cast<VkStructureType>(1000208000);
+    constexpr auto STYPE_PRESENT_ID_2_FEATURES = static_cast<VkStructureType>(1000479002);
+    if (Settings::values.use_display_sync.GetValue()) {
+        PresentTimingFeatures timing_features{STYPE_PRESENT_TIMING_FEATURES};
+        PresentId2Features id2_features{STYPE_PRESENT_ID_2_FEATURES, &timing_features};
+        VkPhysicalDeviceFeatures2 features2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                            &id2_features};
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures2(
+            static_cast<VkPhysicalDevice>(physical_device), &features2);
+        present_timing = id2_features.presentId2 && timing_features.presentTiming &&
+                         add_extension("VK_KHR_present_id2") &&
+                         add_extension("VK_KHR_calibrated_timestamps") &&
+                         add_extension("VK_EXT_present_timing");
+    }
+#endif
     image_format_list = add_extension(VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
     create_renderpass2 = add_extension(VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME);
     depth_stencil_resolve = add_extension(VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
@@ -696,6 +727,14 @@ bool Instance::CreateDevice() {
     return true;
 #else
     try {
+        PresentTimingFeatures timing_enable{STYPE_PRESENT_TIMING_FEATURES, nullptr, VK_TRUE,
+                                            VK_FALSE, VK_FALSE};
+        PresentId2Features id2_enable{STYPE_PRESENT_ID_2_FEATURES, &timing_enable, VK_TRUE};
+        if (present_timing) {
+            auto& create_info = device_chain.get<vk::DeviceCreateInfo>();
+            timing_enable.pNext = const_cast<void*>(create_info.pNext);
+            create_info.pNext = &id2_enable;
+        }
         device = physical_device.createDeviceUnique(device_chain.get());
     } catch (vk::ExtensionNotPresentError& err) {
         LOG_CRITICAL(Render_Vulkan, "Some required extensions are not available {}", err.what());

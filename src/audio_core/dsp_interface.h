@@ -8,6 +8,7 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <vector>
 #include <boost/serialization/access.hpp>
 #include "audio_core/audio_types.h"
 #include "audio_core/time_stretch.h"
@@ -138,6 +139,7 @@ private:
     void OutputCallback(s16* buffer, std::size_t num_frames);
     void DrainFifoBacklog(std::size_t num_frames);
     void FollowSinkClock(std::size_t lowest_fill);
+    std::size_t ResampleFromFifo(s16* out, std::size_t num_frames, double ratio);
     void MixCsnd(std::span<std::array<s16, 2>> samples);
     void PushSamples(std::span<const std::array<s16, 2>> samples);
 
@@ -150,6 +152,12 @@ private:
     std::array<s16, 2> last_frame{};
     std::size_t fifo_low_fill = std::numeric_limits<std::size_t>::max();
     std::size_t backlog_window_frames = 0;
+    // While display sync runs emulation at the display's rate, audio is resampled to the sound
+    // device instead of steering the emulation speed.
+    std::atomic<double> resample_trim{0.0};
+    bool resampling = false;
+    double resample_pos = 0.0;
+    std::vector<s16> resample_buf; ///< Frames around the read position, see ResampleFromFifo
     TimeStretcher time_stretcher;
     std::mutex sink_mutex;
     std::unique_ptr<Sink> sink;

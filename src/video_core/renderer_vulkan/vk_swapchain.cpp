@@ -17,7 +17,7 @@ namespace Vulkan {
 
 Swapchain::Swapchain(const Instance& instance_, u32 width, u32 height, vk::SurfaceKHR surface_,
                      bool low_refresh_rate)
-    : instance{instance_}, surface{surface_} {
+    : instance{instance_}, surface{surface_}, present_timing{instance_} {
     FindPresentFormat();
     SetPresentMode();
     Create(width, height, surface, low_refresh_rate);
@@ -63,6 +63,7 @@ void Swapchain::Create(u32 width_, u32 height_, vk::SurfaceKHR surface_, bool lo
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
     const vk::SwapchainCreateInfoKHR swapchain_info = {
+        .flags = present_timing.SwapchainFlags(),
         .surface = surface,
         .minImageCount = image_count,
         .imageFormat = surface_format.format,
@@ -83,6 +84,7 @@ void Swapchain::Create(u32 width_, u32 height_, vk::SurfaceKHR surface_, bool lo
 
     try {
         swapchain = instance.GetDevice().createSwapchainKHR(swapchain_info);
+        present_timing.Setup(swapchain);
     } catch (vk::SurfaceLostKHRError&) {
         LOG_ERROR(Render_Vulkan, "Surface lost during swapchain creation");
         needs_recreation = true;
@@ -125,7 +127,7 @@ bool Swapchain::AcquireNextImage() {
 }
 
 void Swapchain::Present() {
-    const vk::PresentInfoKHR present_info = {
+    vk::PresentInfoKHR present_info = {
         .waitSemaphoreCount = 1,
         .pWaitSemaphores = &present_ready[image_index],
         .swapchainCount = 1,
@@ -133,9 +135,12 @@ void Swapchain::Present() {
         .pImageIndices = &image_index,
     };
 
+    present_timing.PreparePresent(present_info);
+
     MICROPROFILE_SCOPE(Vulkan_Present);
     try {
         [[maybe_unused]] vk::Result result = instance.GetPresentQueue().presentKHR(present_info);
+        present_timing.Presented();
     } catch (vk::OutOfDateKHRError&) {
         needs_recreation = true;
         return;

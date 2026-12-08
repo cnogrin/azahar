@@ -580,6 +580,7 @@ struct Values {
 #else
     SwitchableSetting<bool> use_vsync{true, Keys::use_vsync};
 #endif
+    SwitchableSetting<bool> use_display_sync{false, Keys::use_display_sync};
     SwitchableSetting<bool> use_display_refresh_rate_detection{
         true, Keys::use_display_refresh_rate_detection};
     Setting<bool> use_shader_jit{true, Keys::use_shader_jit};

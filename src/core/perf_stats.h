@@ -9,7 +9,9 @@
 #include <chrono>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <mutex>
+#include <vector>
 #include "common/bit_field.h"
 #include "common/common_types.h"
 #include "common/thread.h"
@@ -205,6 +207,17 @@ public:
     void SetAudioClockCorrection(double correction);
     double GetAudioClockCorrection() const;
 
+    /**
+     * Display sync: the renderer reports when a present was queued and when it reached the screen
+     * (0 if it never did), and the display's refresh period, in steady_clock nanoseconds. Safe to
+     * call from any thread.
+     */
+    void ReportPresentTiming(s64 queued, s64 shown, s64 refresh);
+
+    /// The emulation speed display sync runs at (e.g. 1.0029 for the 3DS's 59.83 fps on a 60 Hz
+    /// display), or 0 when it isn't active. Safe to call from any thread.
+    double GetDisplaySyncSpeed() const;
+
     bool IsFrameAdvancing() const;
     /**
      * Sets whether frame advancing is enabled or not.
@@ -234,6 +247,44 @@ public:
 
 private:
     void WaitForFrameAdvance();
+
+    /// Display sync: each frame starts so that its present is queued just before the compositor's
+    /// deadline for a vblank, and emulation runs at the display's rate.
+    struct DisplaySync {
+        struct Report {
+            s64 queued;
+            s64 shown;
+        };
+        struct Frame {
+            s64 wake = 0;   ///< When the frame's emulation started (steady_clock ns)
+            s64 target = 0; ///< Vblank the frame was timed for, 0 if not synced
+        };
+        std::mutex mutex;
+        std::vector<Report> pending; ///< Guarded by mutex
+        s64 pending_refresh = 0;     ///< Guarded by mutex
+
+        std::vector<Report> reports;
+        std::array<Frame, 8> frames{};
+        std::size_t frame_pos = 0;
+        std::array<s64, 32> queue_delays{}; ///< Present queued - frame start, recent frames
+        std::size_t queue_delay_pos = 0;
+        s64 period = 0;      ///< Display refresh period
+        s64 vblank = 0;      ///< Latest known vblank
+        s64 last_report = 0; ///< When the last present timing arrived
+        u32 warmup_reports = 0;
+        s64 margin = 0;       ///< Queued at least this long before the vblank
+        s64 margin_floor = 0; ///< Largest margin that missed a vblank, plus safety
+        bool probing = true;  ///< Lowering the margin quickly until the first miss
+        s64 last_raise = 0;   ///< When the margin was last raised (later frames use it)
+        s64 target = 0;       ///< Vblank targeted by the frame being emulated, 0 if not synced
+        u64 hits = 0;
+        u64 misses = 0;
+        u64 restarts = 0;
+    };
+    bool DisplaySyncWait(std::chrono::microseconds current_system_time_us, Clock::time_point now);
+    void DisplaySyncRecordWake(s64 wake, s64 target);
+    DisplaySync display_sync;
+    std::atomic<double> display_sync_speed{0.0};
 
     WaitCallback wait_callback;
     PauseCallback pause_callback;

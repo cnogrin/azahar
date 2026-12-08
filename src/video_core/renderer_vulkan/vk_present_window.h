@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <atomic>
 #include <condition_variable>
@@ -65,6 +65,11 @@ public:
 
     vk::Format GetSurfaceFormat() const noexcept {
         return swapchain.GetSurfaceFormat().format;
+    }
+
+    /// Sets the function that receives when presents reached the screen (display sync).
+    void SetPresentTimingCallback(PresentTiming::Callback callback) {
+        swapchain.SetPresentTimingCallback(std::move(callback));
     }
 
 private:

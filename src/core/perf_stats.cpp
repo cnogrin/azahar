@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <iterator>
 #include <mutex>
 #include <numeric>
@@ -12,6 +13,7 @@
 #include <fmt/chrono.h>
 #include <fmt/format.h>
 #include "common/file_util.h"
+#include "common/logging/log.h"
 #include "common/settings.h"
 #include "core/core_timing.h"
 #include "core/perf_stats.h"
@@ -269,6 +271,13 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     auto now = Clock::now();
     const double frame_limit = Settings::GetFrameLimit();
 
+    if (Settings::values.use_display_sync.GetValue()) {
+        if (frame_limit == 100 && DisplaySyncWait(current_system_time_us, now)) {
+            return;
+        }
+        display_sync_speed.store(0.0, std::memory_order_relaxed);
+    }
+
     if (frame_limit == 0) {
         return;
     }
@@ -301,6 +310,161 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
 
     previous_system_time_us = current_system_time_us;
     previous_walltime = now;
+    if (Settings::values.use_display_sync.GetValue()) {
+        DisplaySyncRecordWake(duration_cast<nanoseconds>(now.time_since_epoch()).count(), 0);
+    }
+}
+
+void FrameLimiter::ReportPresentTiming(s64 queued, s64 shown, s64 refresh) {
+    std::scoped_lock lock{display_sync.mutex};
+    // Only taken once per frame by the emulation thread, don't grow without bound if it stops.
+    if (display_sync.pending.size() < 256) {
+        display_sync.pending.push_back({queued, shown});
+    }
+    if (refresh > 0) {
+        display_sync.pending_refresh = refresh;
+    }
+}
+
+void FrameLimiter::DisplaySyncRecordWake(s64 wake, s64 target) {
+    DisplaySync& ds = display_sync;
+    ds.frames[ds.frame_pos++ % ds.frames.size()] = {wake, target};
+    ds.target = target;
+}
+
+bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::time_point now) {
+    DisplaySync& ds = display_sync;
+    const s64 now_ns = duration_cast<nanoseconds>(now.time_since_epoch()).count();
+
+    // Learn from the presents that reached the screen (or were dropped) since the last frame.
+    {
+        std::scoped_lock lock{ds.mutex};
+        ds.reports.clear();
+        ds.reports.swap(ds.pending);
+        if (ds.pending_refresh > 0) {
+            ds.period = ds.pending_refresh;
+        }
+    }
+    for (const auto& report : ds.reports) {
+        ds.last_report = now_ns;
+        if (report.shown != 0) {
+            ds.vblank = std::max(ds.vblank, report.shown);
+        }
+        // The frame is the one whose emulation started last before the present was queued.
+        const DisplaySync::Frame* frame = nullptr;
+        for (const auto& f : ds.frames) {
+            if (f.wake != 0 && f.wake <= report.queued && (!frame || f.wake > frame->wake)) {
+                frame = &f;
+            }
+        }
+        if (!frame || report.queued - frame->wake > 100'000'000) {
+            continue;
+        }
+        ds.queue_delays[ds.queue_delay_pos++ % ds.queue_delays.size()] =
+            report.queued - frame->wake;
+        if (frame->target == 0) {
+            if (report.shown != 0) {
+                ds.warmup_reports++;
+            }
+            continue;
+        }
+        // How long before the compositor's deadline it stops taking frames is not known (and it
+        // moves): start early, lower the margin until a frame misses its vblank, then keep it a
+        // bit above that frame's slack, and only let it creep back down very slowly.
+        const s64 slack = frame->target - report.queued;
+        const bool on_time = report.shown != 0 && report.shown <= frame->target + ds.period / 2;
+        if (on_time) {
+            ds.hits++;
+            ds.margin_floor -= 50;
+            ds.margin = std::max(ds.margin - (ds.probing ? 20'000 : 1'000), ds.margin_floor);
+        } else {
+            ds.misses++;
+            ds.probing = false;
+            ds.margin_floor = std::max(ds.margin_floor, slack + 750'000);
+            // Frames started before the last raise were timed with the old margin.
+            if (frame->wake > ds.last_raise) {
+                ds.margin = std::max(ds.margin + 1'000'000, ds.margin_floor);
+                ds.last_raise = now_ns;
+            }
+        }
+        ds.margin = std::max<s64>(ds.margin, 500'000);
+    }
+
+    constexpr double content_ns = 1e9 * static_cast<double>(VideoCore::FRAME_TICKS) /
+                                  static_cast<double>(BASE_CLOCK_RATE_ARM11);
+    const s64 emulated_ns = (current_system_time_us - previous_system_time_us).count() * 1000;
+    bool can_sync = ds.period > 0 && ds.vblank != 0 && now_ns - ds.last_report < 250'000'000 &&
+                    ds.warmup_reports >= 60 &&
+                    std::abs(static_cast<double>(emulated_ns) - content_ns) < 1e6;
+    s64 frame_period = 0;
+    double speed = 0.0;
+    if (can_sync) {
+        const s64 k = std::max<s64>(1, std::llround(content_ns / static_cast<double>(ds.period)));
+        frame_period = k * ds.period;
+        speed = content_ns / static_cast<double>(frame_period);
+        can_sync = std::abs(speed - 1.0) < 0.006;
+    }
+    const s64 queue_delay = *std::max_element(ds.queue_delays.begin(), ds.queue_delays.end());
+    if (can_sync && ds.target == 0 && ds.margin == 0) {
+        ds.margin = ds.period / 3;
+    }
+    const s64 lead = queue_delay + ds.margin;
+    can_sync = can_sync && lead < frame_period - 1'000'000;
+    if (!can_sync) {
+        if (ds.target != 0) {
+            LOG_INFO(Frontend, "Display sync off: hits {} misses {} restarts {}", ds.hits,
+                     ds.misses, ds.restarts);
+        }
+        return false;
+    }
+    if (ds.target == 0) {
+        LOG_INFO(Frontend,
+                 "Display sync on: refresh {} ns, frame {} ns, speed {:.5f}, margin {} ns, "
+                 "queue delay {} ns",
+                 ds.period, frame_period, speed, ds.margin, queue_delay);
+    }
+
+    const auto first_vblank_after = [&](s64 t) {
+        const double n = std::ceil(static_cast<double>(t - ds.vblank) / ds.period);
+        return ds.vblank + static_cast<s64>(n) * ds.period;
+    };
+    s64 target;
+    if (ds.target == 0) {
+        target = first_vblank_after(now_ns + lead);
+    } else {
+        const double n =
+            std::round(static_cast<double>(ds.target + frame_period - ds.vblank) / ds.period);
+        target = ds.vblank + static_cast<s64>(n) * ds.period;
+        if (target - lead < now_ns - ds.period / 4 ||
+            target - lead > now_ns + frame_period + ds.period / 2) {
+            // Emulation fell behind (or the vblank grid moved): start over at the next vblank that
+            // can still be made.
+            target = first_vblank_after(now_ns + lead);
+            ds.restarts++;
+        }
+    }
+
+    const s64 wake = target - lead;
+    if (wake > now_ns) {
+        const auto deadline = now + nanoseconds{wake - now_ns};
+        if (wait_callback) {
+            wait_callback(deadline);
+        } else {
+            std::this_thread::sleep_until(deadline);
+        }
+        now = Clock::now();
+    }
+
+    display_sync_speed.store(speed, std::memory_order_relaxed);
+    frame_limiting_delta_err = nanoseconds::zero();
+    previous_system_time_us = current_system_time_us;
+    previous_walltime = now;
+    const s64 woke = duration_cast<nanoseconds>(now.time_since_epoch()).count();
+    DisplaySyncRecordWake(woke, target);
+    return true;
+}
+double FrameLimiter::GetDisplaySyncSpeed() const {
+    return display_sync_speed.load(std::memory_order_relaxed);
 }
 
 void FrameLimiter::SetAudioClockCorrection(double correction) {

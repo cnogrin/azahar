@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -8,6 +8,7 @@
 #include <vector>
 #include "common/common_types.h"
 #include "video_core/renderer_vulkan/vk_common.h"
+#include "video_core/renderer_vulkan/vk_present_timing.h"
 
 namespace Vulkan {
 
@@ -28,6 +29,11 @@ public:
 
     /// Presents the current image and move to the next one
     void Present();
+
+    /// Sets the function that receives when presents reached the screen (display sync).
+    void SetPresentTimingCallback(PresentTiming::Callback callback) {
+        present_timing.SetCallback(std::move(callback));
+    }
 
     vk::SurfaceKHR GetSurface() const {
         return surface;
@@ -107,6 +113,7 @@ private:
     u32 frame_index = 0;
     bool needs_recreation = true;
     bool low_refresh_rate;
+    PresentTiming present_timing;
 };
 
 } // namespace Vulkan

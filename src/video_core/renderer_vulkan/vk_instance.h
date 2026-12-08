@@ -111,6 +111,11 @@ public:
         return debug_utils_supported;
     }
 
+    /// Returns true when VK_EXT_present_timing is enabled (only for display sync).
+    bool IsPresentTimingSupported() const {
+        return present_timing;
+    }
+
     /// Returns true if logic operations need shader emulation
     bool NeedsLogicOpEmulation() const {
         return !features.logicOp;
@@ -377,6 +382,7 @@ protected:
     bool layered_rendering_supported{true};
     bool tooling_info{};
     bool debug_utils_supported{};
+    bool present_timing{};
     bool has_nsight_graphics{};
     bool has_renderdoc{};
 };
