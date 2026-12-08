@@ -267,10 +267,15 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
     }
 
     auto now = Clock::now();
-    double sleep_scale = Settings::GetFrameLimit() / 100.0;
+    const double frame_limit = Settings::GetFrameLimit();
 
-    if (Settings::GetFrameLimit() == 0) {
+    if (frame_limit == 0) {
         return;
+    }
+
+    double sleep_scale = frame_limit / 100.0;
+    if (frame_limit == 100) {
+        sleep_scale *= 1.0 + audio_clock_correction.load(std::memory_order_relaxed);
     }
 
     // Max lag caused by slow frames. Shouldn't be more than the length of a frame at the current
@@ -296,6 +301,14 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
 
     previous_system_time_us = current_system_time_us;
     previous_walltime = now;
+}
+
+void FrameLimiter::SetAudioClockCorrection(double correction) {
+    audio_clock_correction.store(correction, std::memory_order_relaxed);
+}
+
+double FrameLimiter::GetAudioClockCorrection() const {
+    return audio_clock_correction.load(std::memory_order_relaxed);
 }
 
 bool FrameLimiter::IsFrameAdvancing() const {

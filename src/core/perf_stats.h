@@ -196,6 +196,15 @@ public:
 
     void DoFrameLimiting(std::chrono::microseconds current_system_time_us);
 
+    /**
+     * Makes emulation run slightly faster (positive) or slower (negative) than real time, as a
+     * fraction (1e-4 = 0.01%). Only applies while the speed limit is 100%. The audio output uses
+     * it to follow the sound device's clock, which always drifts a little from the host's.
+     * Safe to call from any thread.
+     */
+    void SetAudioClockCorrection(double correction);
+    double GetAudioClockCorrection() const;
+
     bool IsFrameAdvancing() const;
     /**
      * Sets whether frame advancing is enabled or not.
@@ -237,6 +246,9 @@ private:
     /// Accumulated difference between walltime and emulated time. Kept in nanoseconds: rounding
     /// each frame's times to whole microseconds lost ~1 us per frame (emulation ran ~70 ppm slow).
     std::chrono::nanoseconds frame_limiting_delta_err{0};
+
+    /// See SetAudioClockCorrection.
+    std::atomic<double> audio_clock_correction{0.0};
 
     /// Whether to use frame advancing (i.e. frame by frame)
     std::atomic_bool frame_advancing_enabled;

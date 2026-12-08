@@ -137,6 +137,7 @@ private:
     void FlushResidualStretcherAudio();
     void OutputCallback(s16* buffer, std::size_t num_frames);
     void DrainFifoBacklog(std::size_t num_frames);
+    void FollowSinkClock(std::size_t lowest_fill);
     void MixCsnd(std::span<std::array<s16, 2>> samples);
     void PushSamples(std::span<const std::array<s16, 2>> samples);
 

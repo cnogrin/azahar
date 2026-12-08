@@ -33,6 +33,7 @@ void DspInterface::SetSink(AudioCore::SinkType sink_type, std::string_view audio
 
     // Dispose of the current sink first to avoid contention.
     sink.reset();
+    system.frame_limiter.SetAudioClockCorrection(0.0);
 
     sink = AudioCore::GetSinkDetails(sink_type).create_sink(audio_device);
     sink->SetCallback(
@@ -60,6 +61,9 @@ void DspInterface::SetOutputPaused(bool paused) {
     output_paused = paused;
     if (sink) {
         sink->SetPaused(paused);
+    }
+    if (paused) {
+        system.frame_limiter.SetAudioClockCorrection(0.0);
     }
 }
 
@@ -148,6 +152,7 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames) {
     if (backlog_window_frames < window_frames) {
         return;
     }
+    FollowSinkClock(fifo_low_fill > 2 * kept_frames ? kept_frames : fifo_low_fill);
     if (fifo_low_fill > 2 * kept_frames) {
         const std::size_t excess = fifo_low_fill - kept_frames;
         fifo.Pop(excess);
@@ -155,6 +160,21 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames) {
     }
     fifo_low_fill = std::numeric_limits<std::size_t>::max();
     backlog_window_frames = 0;
+}
+
+void DspInterface::FollowSinkClock(std::size_t lowest_fill) {
+    // The emulator is paced by the host's clock, the sink plays at the sound device's. They always
+    // differ a little (tens of ppm), so on its own the FIFO slowly drains (short underruns, where
+    // the last frame is held) or fills up (more latency until the backlog is dropped). On hardware
+    // the CPU, the screens and the DSP share one clock. Here, nudge the emulation speed so that the
+    // lowest point of the FIFO in each window stays just above empty.
+    constexpr double target_frames = native_sample_rate * 0.002; // 2 ms of headroom
+    constexpr double response_time = 2.0;                        // seconds, > 2x the window
+    constexpr double max_correction = 0.005;                     // 0.5% faster or slower
+    const double excess_seconds =
+        (static_cast<double>(lowest_fill) - target_frames) / native_sample_rate;
+    system.frame_limiter.SetAudioClockCorrection(
+        std::clamp(-excess_seconds / response_time, -max_correction, max_correction));
 }
 
 void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
@@ -169,6 +189,8 @@ void DspInterface::OutputCallback(s16* buffer, std::size_t num_frames) {
 
     std::size_t frames_written = 0;
     if (performing_time_stretching) {
+        // The stretcher absorbs any clock difference.
+        system.frame_limiter.SetAudioClockCorrection(0.0);
         const std::vector<s16> in{fifo.Pop()};
         const std::size_t num_in{in.size() / 2};
         frames_written = time_stretcher.Process(in.data(), num_in, buffer, num_frames);
