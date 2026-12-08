@@ -340,6 +340,10 @@ public:
     /// Runs the pad update now and restarts its period from now.
     void RestartPadUpdates();
 
+    /// Runs the next accelerometer and gyroscope updates now instead of at their due time. Later
+    /// updates keep their schedule, so the number of updates per second does not change.
+    void AdvanceMotionUpdates();
+
     const PadState& GetState() const;
 
     /// Input set from outside the configured input devices by the RPC server.
@@ -400,6 +404,10 @@ private:
 
     int enable_accelerometer_count = 0; // positive means enabled
     int enable_gyroscope_count = 0;     // positive means enabled
+
+    // Core timing ticks at which the next accelerometer/gyroscope update is due
+    s64 next_accelerometer_update_time = -1;
+    s64 next_gyroscope_update_time = -1;
 
     Core::TimingEventType* pad_update_event;
     Core::TimingEventType* accelerometer_update_event;

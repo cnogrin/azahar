@@ -47,6 +47,9 @@ void Module::serialize(Archive& ar, const unsigned int file_version) {
     ar & enable_gyroscope_count;
     if (Archive::is_loading::value) {
         LoadInputDevices();
+        // Unknown until the next scheduled update runs
+        next_accelerometer_update_time = -1;
+        next_gyroscope_update_time = -1;
     }
     ar & state.hex;
     ar & circle_pad_old_x;
@@ -345,6 +348,28 @@ void Module::RestartPadUpdates() {
     UpdatePadCallback(0, 0);
 }
 
+void Module::AdvanceMotionUpdates() {
+    // Do not change the timings when movies are involved.
+    const auto play_mode = system.Movie().GetPlayMode();
+    if (play_mode == Core::Movie::PlayMode::Recording ||
+        play_mode == Core::Movie::PlayMode::Playing) {
+        return;
+    }
+    const s64 now = system.CoreTiming().GetTicks();
+    // A negative lateness makes the callback schedule the following update one period after the
+    // advanced update's original due time.
+    if (enable_accelerometer_count > 0 && next_accelerometer_update_time >= now &&
+        next_accelerometer_update_time - now <= static_cast<s64>(accelerometer_update_ticks)) {
+        system.CoreTiming().UnscheduleEvent(accelerometer_update_event, 0);
+        UpdateAccelerometerCallback(0, now - next_accelerometer_update_time);
+    }
+    if (enable_gyroscope_count > 0 && next_gyroscope_update_time >= now &&
+        next_gyroscope_update_time - now <= static_cast<s64>(gyroscope_update_ticks)) {
+        system.CoreTiming().UnscheduleEvent(gyroscope_update_event, 0);
+        UpdateGyroscopeCallback(0, now - next_gyroscope_update_time);
+    }
+}
+
 void Module::UpdateAccelerometerCallback(std::uintptr_t user_data, s64 cycles_late) {
     SharedMem* mem = reinterpret_cast<SharedMem*>(shared_mem->GetPointer());
 
@@ -394,6 +419,8 @@ void Module::UpdateAccelerometerCallback(std::uintptr_t user_data, s64 cycles_la
     event_accelerometer->Signal();
 
     // Reschedule recurrent event
+    next_accelerometer_update_time =
+        system.CoreTiming().GetTicks() - cycles_late + accelerometer_update_ticks;
     system.CoreTiming().ScheduleEvent(accelerometer_update_ticks - cycles_late,
                                       accelerometer_update_event);
 }
@@ -438,6 +465,8 @@ void Module::UpdateGyroscopeCallback(std::uintptr_t user_data, s64 cycles_late) 
     event_gyroscope->Signal();
 
     // Reschedule recurrent event
+    next_gyroscope_update_time =
+        system.CoreTiming().GetTicks() - cycles_late + gyroscope_update_ticks;
     system.CoreTiming().ScheduleEvent(gyroscope_update_ticks - cycles_late, gyroscope_update_event);
 }
 
@@ -473,6 +502,8 @@ void Module::Interface::EnableAccelerometer(Kernel::HLERequestContext& ctx) {
 
     // Schedules the accelerometer update event if the accelerometer was just enabled
     if (hid->enable_accelerometer_count == 1) {
+        hid->next_accelerometer_update_time =
+            hid->system.CoreTiming().GetTicks() + accelerometer_update_ticks;
         hid->system.CoreTiming().ScheduleEvent(accelerometer_update_ticks,
                                                hid->accelerometer_update_event);
     }
@@ -534,6 +565,8 @@ void Module::Interface::EnableGyroscopeLow(Kernel::HLERequestContext& ctx) {
 
     // Schedules the gyroscope update event if the gyroscope was just enabled
     if (hid->enable_gyroscope_count == 1) {
+        hid->next_gyroscope_update_time =
+            hid->system.CoreTiming().GetTicks() + gyroscope_update_ticks;
         hid->system.CoreTiming().ScheduleEvent(gyroscope_update_ticks, hid->gyroscope_update_event);
     }
 

@@ -81,6 +81,7 @@ void RendererBase::EndFrame() {
     // the event just after VBlank (frame limiting behaviour is not accurate anyways).
     if (const auto hid = Service::HID::GetModule(system)) {
         hid->RestartPadUpdates();
+        hid->AdvanceMotionUpdates();
     }
 
     system.perf_stats->BeginSystemFrame();
