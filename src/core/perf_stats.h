@@ -268,9 +268,9 @@ private:
         std::size_t frame_pos = 0;
         std::array<s64, 32> queue_delays{}; ///< Present queued - frame start, recent frames
         std::size_t queue_delay_pos = 0;
-        s64 period = 0;      ///< Display refresh period
-        s64 vblank = 0;      ///< Latest known vblank
-        s64 last_report = 0; ///< When the last present timing arrived
+        s64 period = 0;     ///< Display refresh period
+        s64 vblank = 0;     ///< Latest known vblank
+        s64 last_shown = 0; ///< When the last present that reached the screen was reported
         u32 warmup_reports = 0;
         s64 margin = 0;       ///< Queued at least this long before the vblank
         s64 margin_floor = 0; ///< Largest margin that missed a vblank, plus safety

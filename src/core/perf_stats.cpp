@@ -384,17 +384,18 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
         ds.margin = std::max<s64>(ds.margin, 500'000);
     };
     for (const auto& report : ds.reports) {
-        ds.last_report = now_ns;
         if (report.shown != 0) {
             ds.vblank = std::max(ds.vblank, report.shown);
+            ds.last_shown = now_ns;
         }
         const DisplaySync::Frame* frame = frame_of(report.queued);
-        // A present that was never shown was replaced by the next one, this one. If this one is a
-        // later present of the same frame (early frame presentation, or a second swap in the
-        // frame), the frame didn't miss: this present tells whether it made its vblank.
+        // A present that was never shown was replaced by the next one, this one. It missed its
+        // vblank only if this one is a later frame's and was shown. A later present of the same
+        // frame (early frame presentation, or a second swap in the frame) tells itself whether the
+        // frame made its vblank, and while nothing is shown (window hidden) there is no deadline.
         if (ds.replaced != 0) {
             const DisplaySync::Frame* replaced_frame = frame_of(ds.replaced);
-            if (replaced_frame && replaced_frame != frame) {
+            if (replaced_frame && replaced_frame != frame && report.shown != 0) {
                 judge(*replaced_frame, ds.replaced, 0);
             }
             ds.replaced = 0;
@@ -414,7 +415,7 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
     constexpr double content_ns = 1e9 * static_cast<double>(VideoCore::FRAME_TICKS) /
                                   static_cast<double>(BASE_CLOCK_RATE_ARM11);
     const s64 emulated_ns = (current_system_time_us - previous_system_time_us).count() * 1000;
-    bool can_sync = ds.period > 0 && ds.vblank != 0 && now_ns - ds.last_report < 250'000'000 &&
+    bool can_sync = ds.period > 0 && ds.vblank != 0 && now_ns - ds.last_shown < 250'000'000 &&
                     ds.warmup_reports >= 60 &&
                     std::abs(static_cast<double>(emulated_ns) - content_ns) < 1e6;
     s64 frame_period = 0;
