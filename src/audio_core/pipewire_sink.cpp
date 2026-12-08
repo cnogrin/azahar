@@ -392,12 +392,6 @@ void PipeWireSink::Impl::OnProcess(void* data) {
     impl->pw->stream_queue_buffer(impl->stream, buffer);
 }
 
-bool IsPipeWireAvailable() {
-    const PipeWireApi* pw = GetApi();
-    std::vector<OutputDevice> devices;
-    return pw && ListOutputDevices(*pw, devices);
-}
-
 std::vector<std::string> ListPipeWireSinkDevices() {
     const PipeWireApi* pw = GetApi();
     std::vector<OutputDevice> devices;

@@ -36,19 +36,19 @@ constexpr std::array sink_details = {
                 },
                 &ListLibretroSinkDevices},
 #endif
-#ifdef HAVE_PIPEWIRE
-    SinkDetails{SinkType::PipeWire, "PipeWire",
-                [](std::string_view device_id) -> std::unique_ptr<Sink> {
-                    return std::make_unique<PipeWireSink>(device_id);
-                },
-                &ListPipeWireSinkDevices, &IsPipeWireAvailable},
-#endif
 #ifdef HAVE_CUBEB
     SinkDetails{SinkType::Cubeb, "Cubeb",
                 [](std::string_view device_id) -> std::unique_ptr<Sink> {
                     return std::make_unique<CubebSink>(device_id);
                 },
                 &ListCubebSinkDevices},
+#endif
+#ifdef HAVE_PIPEWIRE
+    SinkDetails{SinkType::PipeWire, "PipeWire",
+                [](std::string_view device_id) -> std::unique_ptr<Sink> {
+                    return std::make_unique<PipeWireSink>(device_id);
+                },
+                &ListPipeWireSinkDevices},
 #endif
 #ifdef HAVE_OPENAL
     SinkDetails{SinkType::OpenAL, "OpenAL",
@@ -87,9 +87,7 @@ const SinkDetails& GetSinkDetails(SinkType sink_type) {
         }
         // Auto-select.
         // sink_details is ordered in terms of desirability, with the best choice at the front.
-        iter = std::find_if(sink_details.begin(), sink_details.end(), [](const auto& sink_detail) {
-            return !sink_detail.is_available || sink_detail.is_available();
-        });
+        iter = sink_details.begin();
     }
 
     return *iter;

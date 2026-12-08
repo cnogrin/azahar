@@ -29,7 +29,6 @@ enum class SinkType : u32 {
 struct SinkDetails {
     using FactoryFn = std::unique_ptr<Sink> (*)(std::string_view);
     using ListDevicesFn = std::vector<std::string> (*)();
-    using IsAvailableFn = bool (*)();
 
     /// Type of this sink.
     SinkType type;
@@ -39,9 +38,6 @@ struct SinkDetails {
     FactoryFn create_sink;
     /// A method to call to list available devices.
     ListDevicesFn list_devices;
-    /// A method to call to check whether the sink can be used here, or nullptr if it always can.
-    /// Auto-select skips sinks that can't.
-    IsAvailableFn is_available = nullptr;
 };
 
 /// Lists all available sink types.

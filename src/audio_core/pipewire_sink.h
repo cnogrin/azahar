@@ -29,9 +29,6 @@ private:
     std::unique_ptr<Impl> impl;
 };
 
-/// Returns true if libpipewire can be loaded and a PipeWire server answers.
-bool IsPipeWireAvailable();
-
 std::vector<std::string> ListPipeWireSinkDevices();
 
 } // namespace AudioCore
