@@ -115,6 +115,11 @@ enum class BooleanSetting(
         CitraSettings.SECTION_RENDERER,
         false
     ),
+    USE_EARLY_FRAME_PRESENTATION(
+        SettingKeys.use_early_frame_presentation(),
+        CitraSettings.SECTION_RENDERER,
+        false
+    ),
     USE_SKIP_DUPLICATE_FRAMES(
         SettingKeys.use_skip_duplicate_frames(),
         CitraSettings.SECTION_RENDERER,

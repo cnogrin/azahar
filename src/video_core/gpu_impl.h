@@ -1,7 +1,6 @@
-// Copyright 2023 Citra Emulator Project
-// Copyright 2024 Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -34,7 +33,10 @@ struct GPU::Impl {
     RasterizerInterface* rasterizer;
     std::unique_ptr<SwRenderer::SwBlitter> sw_blitter;
     Core::TimingEventType* vblank_event;
+    Core::TimingEventType* swap_poll_event;
     Service::GSP::InterruptHandler signal_interrupt;
+    bool frame_changed = false;   ///< What the screens show changed since the last present
+    bool presented_early = false; ///< The frame was presented before the VBlank that ends it
 
     explicit Impl(Core::System& system, Frontend::EmuWindow& emu_window,
                   Frontend::EmuWindow* secondary_window)

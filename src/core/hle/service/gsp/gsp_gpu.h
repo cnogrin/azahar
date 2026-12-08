@@ -204,6 +204,13 @@ public:
     void SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns);
 
     /**
+     * Applies the framebuffer swaps that the application requested in shared memory, which
+     * otherwise wait for the next VBlank.
+     * @returns Whether a swap was applied.
+     */
+    bool ApplyPendingBufferSwaps();
+
+    /**
      * Retrieves the framebuffer info stored in the GSP shared memory for the
      * specified screen index and thread id, and clears its update flag.
      * @param thread_id GSP thread id of the process that accesses the structure that we are
@@ -247,6 +254,9 @@ private:
      * @param thread_id GSP thread that will receive the interrupt.
      */
     void SignalInterruptForThread(InterruptId interrupt_id, u32 thread_id, u64 wait_delay_ns);
+
+    /// Applies the framebuffer swap requested for a screen, if any. Returns whether one was.
+    bool ApplyBufferSwap(u32 screen_id);
 
     void ProcessPendingInterrupt(size_t pending_interrupt_id);
 

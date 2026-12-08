@@ -46,7 +46,22 @@ void RendererBase::UpdateCurrentFramebufferLayout(bool is_portrait_mode) {
     }
 }
 
+void RendererBase::PresentEarly() {
+    presenting_early = true;
+    SwapBuffers();
+    presenting_early = false;
+}
+
+void RendererBase::SwapBuffersWithoutPresent() {
+    skipping_present = true;
+    SwapBuffers();
+    skipping_present = false;
+}
+
 void RendererBase::EndFrame() {
+    if (presenting_early) {
+        return;
+    }
 #ifdef ENABLE_SURFACE_VIEWER
     SurfaceOpLog& op_log = GetSurfaceOpLog();
     if (op_log.IsRecording()) [[unlikely]] {

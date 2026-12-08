@@ -118,6 +118,7 @@ private:
     void MemoryTransfer();
 
     void VBlankCallback(uintptr_t user_data, s64 cycles_late);
+    void SwapPollCallback(uintptr_t polls_left, s64 cycles_late);
 
     friend class boost::serialization::access;
     template <class Archive>

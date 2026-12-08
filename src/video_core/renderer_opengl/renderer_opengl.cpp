@@ -107,8 +107,9 @@ void RendererOpenGL::SwapBuffers() {
     render_window.SwapBuffers();
 #else
 
-    const bool present_to_screen = !Settings::values.use_skip_duplicate_frames.GetValue() ||
-                                   Core::PerfStats::game_frames_updated;
+    const bool present_to_screen =
+        !skipping_present && (!Settings::values.use_skip_duplicate_frames.GetValue() ||
+                              Core::PerfStats::game_frames_updated);
 
     if (present_to_screen) {
         const auto& main_layout = render_window.GetFramebufferLayout();
@@ -141,8 +142,8 @@ void RendererOpenGL::SwapBuffers() {
     }
 
     // The video dumper must receive exactly one frame per swap regardless of the "Skip Presenting
-    // Duplicate Frames" setting.
-    if (frame_dumper.IsDumping()) {
+    // Duplicate Frames" setting, and an early present is not a swap.
+    if (frame_dumper.IsDumping() && !presenting_early) {
         try {
             RenderToMailbox(frame_dumper.GetLayout(), frame_dumper.mailbox, true);
         } catch (const OGLTextureMailboxException& exception) {

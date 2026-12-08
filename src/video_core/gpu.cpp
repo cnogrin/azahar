@@ -9,6 +9,7 @@
 #include "core/core_timing.h"
 #include "core/hle/service/gsp/gsp_gpu.h"
 #include "core/hle/service/plgldr/plgldr.h"
+#include "core/hle/service/sm/sm.h"
 #include "core/loader/loader.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/gpu.h"
@@ -25,6 +26,10 @@ namespace VideoCore {
 
 constexpr VAddr VADDR_LCD = 0x1ED02000;
 constexpr VAddr VADDR_GPU = 0x1EF00000;
+
+// How many times per frame early frame presentation checks for a finished frame.
+constexpr u64 SWAP_POLLS_PER_FRAME = 16;
+constexpr u64 SWAP_POLL_TICKS = FRAME_TICKS / SWAP_POLLS_PER_FRAME;
 
 class DelayGenerator {
 private:
@@ -94,6 +99,10 @@ GPU::GPU(Core::System& system, Frontend::EmuWindow& emu_window,
         "GPU::VBlankCallback",
         [this](uintptr_t user_data, s64 cycles_late) { VBlankCallback(user_data, cycles_late); });
     impl->timing.ScheduleEvent(FRAME_TICKS, impl->vblank_event);
+    impl->swap_poll_event = impl->timing.RegisterEvent(
+        "GPU::SwapPollCallback", [this](uintptr_t polls_left, s64 cycles_late) {
+            SwapPollCallback(polls_left, cycles_late);
+        });
 
     // Bind the rasterizer to the PICA GPU
     impl->pica.BindRasterizer(impl->rasterizer);
@@ -345,11 +354,13 @@ void GPU::SetBufferSwap(u32 screen_id, const Service::GSP::FrameBufferInfo& info
         impl->system.perf_stats->EndGameFrame();
         right_eye_disabler->ReportEndFrame();
     }
+    impl->frame_changed = true;
 }
 
 void GPU::SetColorFill(const Pica::ColorFill& fill) {
     impl->pica.regs_lcd.color_fill_top = fill;
     impl->pica.regs_lcd.color_fill_bottom = fill;
+    impl->frame_changed = true;
 }
 
 u32 GPU::ReadReg(VAddr addr) {
@@ -382,6 +393,7 @@ void GPU::WriteReg(VAddr addr, u32 data) {
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::RegsLcd::NumIds());
         impl->pica.regs_lcd[index] = data;
+        impl->frame_changed = true;
         break;
     }
     case VADDR_GPU:
@@ -392,6 +404,13 @@ void GPU::WriteReg(VAddr addr, u32 data) {
         ASSERT(addr % sizeof(u32) == 0);
         ASSERT(index < Pica::PicaCore::Regs::NUM_REGS);
         impl->pica.regs.reg_array[index] = data;
+
+        constexpr u32 framebuffer_regs_begin = GPU_REG_INDEX(framebuffer_config);
+        constexpr u32 framebuffer_regs_end =
+            framebuffer_regs_begin + sizeof(Pica::PicaCore::Regs::framebuffer_config) / sizeof(u32);
+        if (index >= framebuffer_regs_begin && index < framebuffer_regs_end) {
+            impl->frame_changed = true;
+        }
 
         // Handle registers that trigger GPU actions
         switch (index) {
@@ -574,11 +593,49 @@ void GPU::VBlankCallback(std::uintptr_t user_data, s64 cycles_late) {
     impl->signal_interrupt(Service::GSP::InterruptId::PDC0, 0);
     impl->signal_interrupt(Service::GSP::InterruptId::PDC1, 0);
 
-    // Present renderered frame.
-    impl->renderer->SwapBuffers();
+    // Present renderered frame, unless it was already presented early and has not changed since.
+    if (impl->presented_early && !impl->frame_changed) {
+        impl->renderer->SwapBuffersWithoutPresent();
+    } else {
+        impl->renderer->SwapBuffers();
+    }
+    impl->frame_changed = false;
+    impl->presented_early = false;
 
     // Reschedule recurrent event
     impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
+
+    if (Settings::values.use_early_frame_presentation.GetValue()) {
+        impl->timing.ScheduleEvent(SWAP_POLL_TICKS - cycles_late, impl->swap_poll_event,
+                                   SWAP_POLLS_PER_FRAME - 1);
+    }
+}
+
+void GPU::SwapPollCallback(std::uintptr_t polls_left, s64 cycles_late) {
+    if (!Settings::values.use_early_frame_presentation.GetValue()) {
+        return;
+    }
+
+    // Swaps requested through GSP shared memory are otherwise applied at the next VBlank.
+    const auto gsp = impl->system.ServiceManager().GetService<Service::GSP::GSP_GPU>("gsp::Gpu");
+    if (gsp) {
+        gsp->ApplyPendingBufferSwaps();
+    }
+
+    if (impl->frame_changed) {
+        // Present the new frame now. The frame still ends at the VBlank, which keeps frame
+        // limiting and input timing on the VBlank cadence. At most one early present happens per
+        // VBlank period, later changes are presented at the VBlank.
+        impl->renderer->PresentEarly();
+        impl->frame_changed = false;
+        impl->presented_early = true;
+        return;
+    }
+
+    if (polls_left > 1) {
+        impl->timing.ScheduleEvent(SWAP_POLL_TICKS - cycles_late, impl->swap_poll_event,
+                                   polls_left - 1);
+    }
 }
 
 void GPU::RecreateRenderer(Frontend::EmuWindow& emu_window, Frontend::EmuWindow* secondary_window) {

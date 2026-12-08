@@ -1212,6 +1212,16 @@ class SettingsFragmentPresenter(
                     BooleanSetting.USE_LIMIT_FRAMES_AHEAD_OF_GPU.defaultValue
                 )
             )
+            add(
+                SwitchSetting(
+                    editingSettings,
+                    BooleanSetting.USE_EARLY_FRAME_PRESENTATION,
+                    R.string.use_early_frame_presentation,
+                    R.string.use_early_frame_presentation_description,
+                    BooleanSetting.USE_EARLY_FRAME_PRESENTATION.key,
+                    BooleanSetting.USE_EARLY_FRAME_PRESENTATION.defaultValue
+                )
+            )
 
             // Disabled until custom texture implementation gets rewrite, current one overloads RAM
             // and crashes Citra.

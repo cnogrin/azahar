@@ -789,12 +789,7 @@ void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
     if (interrupt_id == InterruptId::PDC0 || interrupt_id == InterruptId::PDC1) {
         // Update the framebuffer if requested. Only the framebuffer info of the thread with the
         // GPU right is used.
-        const u32 screen_id = (interrupt_id == InterruptId::PDC0) ? 0 : 1;
-        auto info = GetFrameBufferInfo(thread_id_with_rights, screen_id);
-        if (info.first || force_buffer_swap[screen_id]) {
-            force_buffer_swap[screen_id] = false;
-            system.GPU().SetBufferSwap(screen_id, *info.second);
-        }
+        ApplyBufferSwap((interrupt_id == InterruptId::PDC0) ? 0 : 1);
 
         for (u32 thread_id = 0; thread_id < MaxGSPThreads; ++thread_id) {
             SignalInterruptForThread(interrupt_id, thread_id, wait_delay_ns);
@@ -808,6 +803,25 @@ void GSP_GPU::SignalInterrupt(InterruptId interrupt_id, u64 wait_delay_ns) {
     }
 
     SignalInterruptForThread(interrupt_id, thread_id_with_rights, wait_delay_ns);
+}
+
+bool GSP_GPU::ApplyBufferSwap(u32 screen_id) {
+    auto info = GetFrameBufferInfo(thread_id_with_rights, screen_id);
+    if (!info.first && !force_buffer_swap[screen_id]) {
+        return false;
+    }
+    force_buffer_swap[screen_id] = false;
+    system.GPU().SetBufferSwap(screen_id, *info.second);
+    return true;
+}
+
+bool GSP_GPU::ApplyPendingBufferSwaps() {
+    if (nullptr == shared_memory) {
+        return false;
+    }
+    const bool top_swapped = ApplyBufferSwap(0);
+    const bool bottom_swapped = ApplyBufferSwap(1);
+    return top_swapped || bottom_swapped;
 }
 
 void GSP_GPU::SetLcdForceBlack(Kernel::HLERequestContext& ctx) {

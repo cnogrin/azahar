@@ -47,6 +47,13 @@ public:
     /// Finalize rendering the guest frame and draw into the presentation texture
     virtual void SwapBuffers() = 0;
 
+    /// Draws the guest frame now instead of at the next VBlank. The emulated frame still ends at
+    /// the next SwapBuffers or SwapBuffersWithoutPresent call.
+    void PresentEarly();
+
+    /// Ends the emulated frame like SwapBuffers, without drawing the guest frame again.
+    void SwapBuffersWithoutPresent();
+
     /// Draws the latest frame to the window waiting timeout_ms for a frame to arrive (Renderer
     /// specific implementation)
     virtual void TryPresent(int timeout_ms, bool is_secondary) = 0;
@@ -116,6 +123,9 @@ protected:
     RendererSettings settings;
     Frontend::EmuWindow& render_window;    /// Reference to the render window handle.
     Frontend::EmuWindow* secondary_window; /// Reference to the secondary render window handle.
+
+    bool presenting_early = false; /// Set during PresentEarly: the frame does not end yet.
+    bool skipping_present = false; /// Set during SwapBuffersWithoutPresent: nothing is drawn.
 
 protected:
     f32 current_fps = 0.0f; /// Current framerate, should be set by the renderer
