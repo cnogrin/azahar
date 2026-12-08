@@ -1,6 +1,6 @@
 // Copyright 2016-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #include <algorithm>
 #include <memory>
@@ -20,6 +20,9 @@
 #ifdef HAVE_OPENAL
 #include "audio_core/openal_sink.h"
 #endif
+#ifdef HAVE_PIPEWIRE
+#include "audio_core/pipewire_sink.h"
+#endif
 #include "common/logging/log.h"
 
 namespace AudioCore {
@@ -32,6 +35,13 @@ constexpr std::array sink_details = {
                     return std::make_unique<LibRetroSink>(std::string(device_id));
                 },
                 &ListLibretroSinkDevices},
+#endif
+#ifdef HAVE_PIPEWIRE
+    SinkDetails{SinkType::PipeWire, "PipeWire",
+                [](std::string_view device_id) -> std::unique_ptr<Sink> {
+                    return std::make_unique<PipeWireSink>(device_id);
+                },
+                &ListPipeWireSinkDevices, &IsPipeWireAvailable},
 #endif
 #ifdef HAVE_CUBEB
     SinkDetails{SinkType::Cubeb, "Cubeb",
@@ -77,7 +87,9 @@ const SinkDetails& GetSinkDetails(SinkType sink_type) {
         }
         // Auto-select.
         // sink_details is ordered in terms of desirability, with the best choice at the front.
-        iter = sink_details.begin();
+        iter = std::find_if(sink_details.begin(), sink_details.end(), [](const auto& sink_detail) {
+            return !sink_detail.is_available || sink_detail.is_available();
+        });
     }
 
     return *iter;
