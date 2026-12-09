@@ -156,9 +156,13 @@ private:
     bool fifo_flowing = false; ///< The FIFO served a whole callback since audio started
     std::array<s64, 2> previous_low_fills{}; ///< Of the last two windows, newest first
     std::size_t previous_low_count = 0;
-    std::array<double, 26> dip_histogram{}; ///< Share of windows per dip, 1 ms buckets
+    std::array<double, 26> dip_histogram{}; ///< Share of windows per dip, 1 ms buckets, 0-25 ms
     std::size_t dip_count = 0;
-    static constexpr s64 base_headroom = native_sample_rate * 2 / 1000; ///< 2 ms above empty
+    /// Kept above empty on top of the learned dips, for what the learner can't see coming: the
+    /// speed steering's own error (the low points it reads move in whole DSP and backend blocks)
+    /// and dips beyond the 95th percentile. Measured on a smooth desktop: with none the FIFO ran
+    /// dry 2-10 times a minute, with 1 ms it came within 0.1 ms of empty.
+    static constexpr s64 base_headroom = native_sample_rate * 2 / 1000;
     s64 fifo_headroom = base_headroom; ///< Lowest FIFO fill to keep, frames
     std::size_t backlog_window_frames = 0;
     std::atomic<bool> fifo_pushed = false; ///< Audio was pushed since the window started
