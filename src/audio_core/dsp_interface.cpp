@@ -277,12 +277,14 @@ void DspInterface::FollowSinkClock(s64 lowest_fill) {
 
 namespace {
 // Windowed-sinc resampler for small rate changes (display sync: ratio within 0.6% of 1). The
-// fractional read position cycles quickly (every ~350 frames at +0.29%), and a short filter's
-// response near Nyquist depends on it: 16 taps lost up to 4 dB at 15 kHz, so the top of the band
-// was dulled and modulated. With 64 taps, sines up to 14 kHz come out at 16-bit accuracy (94 dB
-// SNR against the ideal resampled sine, 56 dB at 15 kHz). The filter reads 32 frames ahead: ~1 ms
-// of delay, 0.7 ms more than 16 taps.
-constexpr std::size_t ResampleTaps = 64;
+// fractional read position cycles quickly (every ~350 frames at +0.29%), and near Nyquist a short
+// filter's response depends on it, which dulls and modulates the top of the band (16 taps: up to
+// -4 dB at 15 kHz). With 96 taps, sines up to 15 kHz come out at 16-bit accuracy (93 dB SNR
+// against the ideal resampled sine; 64 taps: 56 dB at 15 kHz). That is all a host passes on when it
+// resamples to 48 kHz at usual quality (PipeWire's default cuts above ~15.1 kHz), so the result
+// sounds like the game's own output played 0.29% faster; 128 taps measured no better there. The
+// filter reads 48 frames ahead: 1.5 ms of delay.
+constexpr std::size_t ResampleTaps = 96;
 constexpr std::size_t ResampleHistory = ResampleTaps / 2 - 1; ///< Frames kept before position 0
 /// Table rows; positions in between are interpolated (more rows measured no better).
 constexpr std::size_t ResamplePhases = 256;
