@@ -265,9 +265,10 @@ private:
         s64 pending_refresh = 0;     ///< Guarded by mutex
 
         std::vector<Report> reports;
-        std::array<Frame, 8> frames{};
+        std::array<Frame, 8> frames{}; ///< Recent frames: results come 2-3 frames after the wake
         std::size_t frame_pos = 0;
-        std::array<s64, 32> queue_delays{}; ///< Present queued - frame start, recent frames
+        /// Present queued - frame start, last 32 frames (~0.5 s). The slowest sets the lead.
+        std::array<s64, 32> queue_delays{};
         std::size_t queue_delay_pos = 0;
         s64 period = 0;     ///< Display refresh period
         s64 vblank = 0;     ///< Latest known vblank

@@ -317,7 +317,8 @@ void FrameLimiter::DoFrameLimiting(microseconds current_system_time_us) {
 
 void FrameLimiter::ReportPresentTiming(s64 queued, s64 shown, s64 refresh) {
     std::scoped_lock lock{display_sync.mutex};
-    // Only taken once per frame by the emulation thread, don't grow without bound if it stops.
+    // Taken once per frame by the emulation thread. Don't grow without bound while it is stopped
+    // (256 = about 4 s of presents at 60 Hz).
     if (display_sync.pending.size() < 256) {
         display_sync.pending.push_back({queued, shown});
     }
@@ -336,6 +337,27 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
     DisplaySync& ds = display_sync;
     const s64 now_ns = duration_cast<nanoseconds>(now.time_since_epoch()).count();
 
+    // The margin: how long before its vblank a present has to be queued. The compositor's deadline
+    // isn't known up front and it moves, so the margin is found by probing. Steps measured with
+    // KWin at 60 and 240 Hz:
+    // - Probing: 20 us closer per on-time frame (a third of a 60 Hz refresh in ~5 s).
+    constexpr s64 probe_step = 20'000;
+    // - After a miss, the margin stays 0.75 ms above the slack of the frame that missed. A miss
+    //   itself moves KWin's deadline, and frames with up to ~1 ms more slack missed too, so a run
+    //   of misses raises the margin 1 ms at a time.
+    constexpr s64 miss_safety = 750'000;
+    constexpr s64 miss_raise = 1'000'000;
+    // - Then 1 us closer per on-time frame back down to that floor (1 ms in ~17 s at 60 fps), while
+    //   the floor itself wears off by 50 ns per frame (the 0.75 ms in ~4 min), so a deadline that
+    //   really dropped is found again.
+    constexpr s64 creep_step = 1'000;
+    constexpr s64 floor_decay = 50;
+    // - Never below 0.5 ms. Only a bound for the probe: KWin needed 5-6 ms.
+    constexpr s64 min_margin = 500'000;
+    // - KWin raises its render time estimate at once and lets it fall back with a 6 s time
+    //   constant (RenderJournal), see the re-probe below.
+    constexpr s64 reprobe_delay = 6'000'000'000;
+
     // Learn from the presents that reached the screen (or were dropped) since the last frame.
     {
         std::scoped_lock lock{ds.mutex};
@@ -353,6 +375,8 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
                 frame = &f;
             }
         }
+        // A present is queued within a frame or two of its frame's start; one more than 100 ms
+        // later belongs to none of the frames kept.
         return frame && queued - frame->wake <= 100'000'000 ? frame : nullptr;
     };
     const auto judge = [&](const DisplaySync::Frame& frame, s64 queued, s64 shown) {
@@ -366,6 +390,7 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
         // moves): start early, lower the margin until a frame misses its vblank, then keep it a
         // bit above that frame's slack, and only let it creep back down very slowly.
         const s64 slack = frame.target - queued;
+        // Shown at the targeted vblank (half a refresh of tolerance for timestamp noise).
         const bool on_time = shown != 0 && shown <= frame.target + ds.period / 2;
         if (on_time) {
             ds.hits++;
@@ -377,8 +402,8 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
             // jump, so a re-probe usually ends in such a run too: probe again only if this one
             // found the deadline lower by more than a raise.
             if (ds.streak_raises > 1 &&
-                (!ds.streak_reprobing || ds.streak_edge < ds.reprobe_edge - 1'000'000)) {
-                ds.reprobe_at = now_ns + 6'000'000'000;
+                (!ds.streak_reprobing || ds.streak_edge < ds.reprobe_edge - miss_raise)) {
+                ds.reprobe_at = now_ns + reprobe_delay;
                 ds.reprobe_floor = ds.streak_floor;
                 ds.reprobe_edge = ds.streak_edge;
             }
@@ -390,8 +415,9 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
                 ds.reprobing = true;
                 ds.reprobe_at = 0;
             }
-            ds.margin_floor -= 50;
-            ds.margin = std::max(ds.margin - (ds.probing ? 20'000 : 1'000), ds.margin_floor);
+            ds.margin_floor -= floor_decay;
+            ds.margin =
+                std::max(ds.margin - (ds.probing ? probe_step : creep_step), ds.margin_floor);
             if (ds.margin == ds.margin_floor) {
                 ds.reprobing = false; // Back down to the old floor without a miss
             }
@@ -409,15 +435,15 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
             }
             ds.reprobe_at = 0;
             ds.probing = false;
-            ds.margin_floor = std::max(ds.margin_floor, slack + 750'000);
+            ds.margin_floor = std::max(ds.margin_floor, slack + miss_safety);
             // Frames started before the last raise were timed with the old margin.
             if (frame.wake > ds.last_raise) {
-                ds.margin = std::max(ds.margin + 1'000'000, ds.margin_floor);
+                ds.margin = std::max(ds.margin + miss_raise, ds.margin_floor);
                 ds.last_raise = now_ns;
                 ds.streak_raises++;
             }
         }
-        ds.margin = std::max<s64>(ds.margin, 500'000);
+        ds.margin = std::max(ds.margin, min_margin);
     };
     for (const auto& report : ds.reports) {
         if (report.shown != 0) {
@@ -451,6 +477,10 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
     constexpr double content_ns = 1e9 * static_cast<double>(VideoCore::FRAME_TICKS) /
                                   static_cast<double>(BASE_CLOCK_RATE_ARM11);
     const s64 emulated_ns = (current_system_time_us - previous_system_time_us).count() * 1000;
+    // Sync only while presents reach the screen (nothing shown for 250 ms: the window is hidden),
+    // after a second of shown presents (the vblank grid and the queue delays need a history), and
+    // for frames of the 3DS's normal length (within 1 ms; the first after frame advancing spans
+    // several).
     bool can_sync = ds.period > 0 && ds.vblank != 0 && now_ns - ds.last_shown < 250'000'000 &&
                     ds.warmup_reports >= 60 &&
                     std::abs(static_cast<double>(emulated_ns) - content_ns) < 1e6;
@@ -460,13 +490,18 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
         const s64 k = std::max<s64>(1, std::llround(content_ns / static_cast<double>(ds.period)));
         frame_period = k * ds.period;
         speed = content_ns / static_cast<double>(frame_period);
+        // A whole number of refreshes per frame, if that is within 0.6% of the 3DS's rate:
+        // 60/120/240 Hz need +0.29%, and displays a little off nominal still fit (mpv's display
+        // sync allows 1%). The speed and audio pitch change by that much.
         can_sync = std::abs(speed - 1.0) < 0.006;
     }
     const s64 queue_delay = *std::max_element(ds.queue_delays.begin(), ds.queue_delays.end());
     if (can_sync && ds.target == 0 && ds.margin == 0) {
+        // Start a third of a refresh early (5.6 ms at 60 Hz, about what KWin needed), then probe.
         ds.margin = ds.period / 3;
     }
     const s64 lead = queue_delay + ds.margin;
+    // Emulating a frame plus the margin has to fit in a frame period, with 1 ms to spare.
     can_sync = can_sync && lead < frame_period - 1'000'000;
     if (!can_sync) {
         if (ds.target != 0) {
@@ -495,8 +530,9 @@ bool FrameLimiter::DisplaySyncWait(microseconds current_system_time_us, Clock::t
         target = ds.vblank + static_cast<s64>(n) * ds.period;
         if (target - lead < now_ns - ds.period / 4 ||
             target - lead > now_ns + frame_period + ds.period / 2) {
-            // Emulation fell behind (or the vblank grid moved): start over at the next vblank that
-            // can still be made.
+            // Emulation fell behind by more than a quarter refresh (more than the margin absorbs),
+            // or the vblank grid moved by more than half a refresh: start over at the next vblank
+            // that can still be made.
             target = first_vblank_after(now_ns + lead);
             ds.restarts++;
         }

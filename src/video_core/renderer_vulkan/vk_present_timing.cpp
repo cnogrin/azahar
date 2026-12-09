@@ -185,6 +185,7 @@ void PresentTiming::Setup(vk::SwapchainKHR swapchain_) {
         LOG_WARNING(Render_Vulkan, "Could not size the present timing queue");
         return;
     }
+    // Drivers offer a few time domains (one to three); 8 leaves room.
     std::array<u32, 8> domains{};
     std::array<u64, 8> domain_ids{};
     SwapchainTimeDomainProperties properties{STYPE_SWAPCHAIN_TIME_DOMAIN_PROPERTIES, nullptr,
@@ -269,6 +270,7 @@ void PresentTiming::Collect() {
         }
     }
 
+    // Collected after every present, so only a few results are ever waiting.
     std::array<PresentStageTime, 16> stages{};
     std::array<PastPresentationTiming, 16> timings{};
     for (std::size_t i = 0; i < timings.size(); ++i) {

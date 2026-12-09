@@ -64,7 +64,9 @@ private:
     s64 refresh_ns = 0;
     u64 next_id = 0;
     u64 pending_id = 0;
-    std::array<std::pair<u64, s64>, 64> queued{}; ///< Present id -> when it was queued
+    /// Present id -> when it was queued. 64: about a second of presents, far more than are ever
+    /// waiting for their timing.
+    std::array<std::pair<u64, s64>, 64> queued{};
 
     std::mutex callback_mutex;
     Callback callback;
