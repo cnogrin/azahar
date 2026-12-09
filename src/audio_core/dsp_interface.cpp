@@ -276,9 +276,15 @@ void DspInterface::FollowSinkClock(s64 lowest_fill) {
 }
 
 namespace {
-// Windowed-sinc resampler for small rate changes (display sync, ratio within ~0.5% of 1).
-constexpr std::size_t ResampleTaps = 16;
+// Windowed-sinc resampler for small rate changes (display sync: ratio within 0.6% of 1). The
+// fractional read position cycles quickly (every ~350 frames at +0.29%), and a short filter's
+// response near Nyquist depends on it: 16 taps lost up to 4 dB at 15 kHz, so the top of the band
+// was dulled and modulated. With 64 taps, sines up to 14 kHz come out at 16-bit accuracy (94 dB
+// SNR against the ideal resampled sine, 56 dB at 15 kHz). The filter reads 32 frames ahead: ~1 ms
+// of delay, 0.7 ms more than 16 taps.
+constexpr std::size_t ResampleTaps = 64;
 constexpr std::size_t ResampleHistory = ResampleTaps / 2 - 1; ///< Frames kept before position 0
+/// Table rows; positions in between are interpolated (more rows measured no better).
 constexpr std::size_t ResamplePhases = 256;
 
 /// Kaiser-windowed sinc, cutoff at the input's Nyquist frequency, one row per fractional position,
@@ -286,7 +292,8 @@ constexpr std::size_t ResamplePhases = 256;
 const auto& ResampleTable() {
     static const auto table = [] {
         std::array<std::array<float, ResampleTaps>, ResamplePhases + 1> rows{};
-        constexpr double beta = 6.0;
+        // Kaiser's formula for a stopband as deep as 16-bit audio's range (96.3 dB).
+        constexpr double beta = 0.1102 * (96.3 - 8.7);
         const auto bessel_i0 = [](double x) {
             double sum = 1.0;
             double term = 1.0;
