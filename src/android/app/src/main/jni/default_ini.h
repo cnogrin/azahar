@@ -263,8 +263,7 @@ static const char* android_config_default_file_content = (BOOST_HANA_STRING(R"(
 
 # Perform presentation on separate threads
 # Improves performance when using Vulkan in most applications.
-# Adds ~1 frame of input lag.
-# 0: Enable async presentation, 1 (default): Disable async presentation
+# 0: Disable async presentation, 1 (default): Enable async presentation
 )") DECLARE_KEY(async_presentation) BOOST_HANA_STRING(R"(
 
 # Which texture filter should be used
