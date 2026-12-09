@@ -75,6 +75,9 @@ private:
     /// Takes the oldest frame waiting for presentation back without presenting it.
     Frame* TakeQueuedFrame();
 
+    /// Drops a rendered frame: signals its present_done fence without presenting it.
+    void RetireFrame(Frame* frame);
+
     vk::RenderPass CreateRenderpass();
 
 private:

@@ -326,7 +326,11 @@ Frame* PresentWindow::TakeQueuedFrame() {
         present_queue.pop();
         frame_cv.notify_one();
     }
+    RetireFrame(frame);
+    return frame;
+}
 
+void PresentWindow::RetireFrame(Frame* frame) {
     // The frame's render_ready semaphore is signaled by its render submission and its
     // present_done fence was reset for the present submission. Do what that submission would do
     // to them, so the frame can be used like one that was presented.
@@ -344,7 +348,6 @@ Frame* PresentWindow::TakeQueuedFrame() {
         LOG_CRITICAL(Render_Vulkan, "Device lost while dropping a frame: {}", err.what());
         UNREACHABLE();
     }
-    return frame;
 }
 
 void PresentWindow::WaitPresent() {
@@ -445,8 +448,17 @@ void PresentWindow::CopyToSwapchain(Frame* frame) {
     }
 #endif
 
-    while (!swapchain.AcquireNextImage()) {
+    // The present thread may wait here for the display to free an image. The emulation thread
+    // must not (the window isn't shown, or emulation is ahead of a FIFO display): without a free
+    // image, drop the frame, as GetRenderFrame does with the present thread's queued frames.
+    Swapchain::AcquireResult acquired;
+    while ((acquired = swapchain.AcquireNextImage(use_present_thread)) ==
+           Swapchain::AcquireResult::OutOfDate) {
         recreate_swapchain();
+    }
+    if (acquired == Swapchain::AcquireResult::NotReady) {
+        RetireFrame(frame);
+        return;
     }
 
     const vk::Image swapchain_image = swapchain.Image();

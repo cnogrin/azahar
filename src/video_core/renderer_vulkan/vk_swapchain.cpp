@@ -96,20 +96,23 @@ void Swapchain::Create(u32 width_, u32 height_, vk::SurfaceKHR surface_, bool lo
     RefreshSemaphores();
 }
 
-bool Swapchain::AcquireNextImage() {
+Swapchain::AcquireResult Swapchain::AcquireNextImage(bool wait) {
     if (needs_recreation) {
-        return false;
+        return AcquireResult::OutOfDate;
     }
 
     MICROPROFILE_SCOPE(Vulkan_Acquire);
     const vk::Device device = instance.GetDevice();
     const vk::Result result =
-        device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
+        device.acquireNextImageKHR(swapchain, wait ? std::numeric_limits<u64>::max() : 0,
                                    image_acquired[frame_index], VK_NULL_HANDLE, &image_index);
 
     switch (result) {
     case vk::Result::eSuccess:
         break;
+    case vk::Result::eNotReady: // Timeout 0
+    case vk::Result::eTimeout:
+        return AcquireResult::NotReady;
     case vk::Result::eSuboptimalKHR:
     case vk::Result::eErrorSurfaceLostKHR:
     case vk::Result::eErrorOutOfDateKHR:
@@ -121,7 +124,7 @@ bool Swapchain::AcquireNextImage() {
         break;
     }
 
-    return !needs_recreation;
+    return needs_recreation ? AcquireResult::OutOfDate : AcquireResult::Acquired;
 }
 
 void Swapchain::Present() {

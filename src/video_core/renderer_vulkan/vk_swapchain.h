@@ -1,6 +1,6 @@
 // Copyright 2023-2026 Citra Emulator Project / Azahar Emulator Project
-// Licensed under GPLv2 or any later version
-// Refer to the misc/licenses/gplv2.txt file included.
+// Licensed under GPLv3 or any later version
+// Refer to the LICENSE.txt file included.
 
 #pragma once
 
@@ -23,8 +23,15 @@ public:
     /// Creates (or recreates) the swapchain with a given size.
     void Create(u32 width, u32 height, vk::SurfaceKHR surface, bool low_refresh_rate);
 
-    /// Acquires the next image in the swapchain.
-    bool AcquireNextImage();
+    enum class AcquireResult {
+        Acquired,
+        NotReady,  ///< No image is free yet (only when not waiting)
+        OutOfDate, ///< The swapchain has to be recreated first
+    };
+
+    /// Acquires the next image in the swapchain. With wait = false it returns NotReady instead of
+    /// waiting for the presentation engine to free an image.
+    AcquireResult AcquireNextImage(bool wait = true);
 
     /// Presents the current image and move to the next one
     void Present();
