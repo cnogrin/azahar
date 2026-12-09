@@ -199,7 +199,8 @@ public:
     /**
      * Makes emulation run slightly faster (positive) or slower (negative) than real time, as a
      * fraction (1e-4 = 0.01%). Only applies while the speed limit is 100%. The audio output uses
-     * it to follow the sound device's clock, which always drifts a little from the host's.
+     * it to follow the sound device's clock, which always drifts a little from the host's. It
+     * changes only the pacing against real time, not the emulation itself.
      * Safe to call from any thread.
      */
     void SetAudioClockCorrection(double correction);

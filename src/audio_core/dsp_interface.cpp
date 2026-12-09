@@ -145,7 +145,9 @@ void DspInterface::DrainFifoBacklog(std::size_t num_frames, std::size_t missing_
     // The emulation thread produces a video frame of audio at a time, so the FIFO only needs enough
     // headroom to smooth those bursts. Audio that stays in the FIFO for a whole window without
     // being needed remains queued during a stall or at stream start. That extra data delays all
-    // later audio by its length, for the entire session.
+    // later audio by its length, for the entire session. A backlog more than 20 ms above the
+    // headroom (the frame limiter catches up to 25 ms after a stall) is cut to 10 ms at once, and
+    // the speed steering below drains the rest.
     constexpr std::size_t window_frames = native_sample_rate;
     constexpr s64 kept_frames = native_sample_rate / 100;
 
@@ -208,8 +210,9 @@ void DspInterface::LearnFifoHeadroom(s64 lowest_fill) {
     // audio, and the FIFO dips below the level it otherwise returns to. The headroom covers the
     // dips this host makes, the way WebRTC's NetEQ jitter buffer sizes itself: each sample is the
     // delay against the best of the last 2 s, and the target is the 95th percentile of a histogram
-    // that forgets 1.7% per 0.5 s sample (about 30 s of memory), with a start weight of 2. Dips
-    // are capped at 25 ms, the lag the frame limiter catches up on.
+    // that forgets 1.7% per 0.5 s sample (about 30 s of memory), with a start weight of 2 (the
+    // first samples count more until there is a history). Dips are capped at 25 ms, the lag the
+    // frame limiter catches up on. 1 ms buckets round a dip up by less than a millisecond.
     constexpr s64 bucket_frames = native_sample_rate / 1000;
     constexpr double quantile = 0.95;
     constexpr double forget_factor = 0.983 * 0.983; // NetEQ's per 0.5 s, for 1 s windows
@@ -240,10 +243,19 @@ void DspInterface::FollowSinkClock(s64 lowest_fill) {
     // The emulator is paced by the host's clock, the sink plays at the sound device's. They always
     // differ a little (tens of ppm), so on its own the FIFO slowly drains (short underruns, where
     // the last frame is held) or fills up (more latency until the backlog is dropped). On hardware
-    // the CPU, the screens and the DSP share one clock. Here, nudge the emulation speed so that the
-    // lowest point of the FIFO in each window stays at the headroom.
-    constexpr double response_time = 2.0;    // seconds, > 2x the window
-    constexpr double max_correction = 0.005; // 0.5% faster or slower
+    // the CPU, the screens and the DSP share one clock, so here one of the host's clocks has to
+    // lead. The sound device's can't be adjusted and its gaps are audible (media players time
+    // video to audio for the same reason), and following it leaves the game's samples untouched.
+    // So nudge the emulation speed until the lowest point of the FIFO in each window sits at the
+    // headroom. This changes only how fast emulation runs in real time, never what it computes,
+    // and the steady correction is the clocks' difference: about a typical crystal's tolerance.
+    // Each 1 s window removes half of the remaining error: settled within a few seconds, without
+    // overshooting on the window-to-window noise of the low points.
+    constexpr double response_time = 2.0; // seconds
+    // The limit RetroArch's and DuckStation's audio rate control use. Far above any clock
+    // difference, so it is only reached while the level recovers from a stall or a backlog: the
+    // game then runs up to 0.5% faster or slower for a few seconds, at unchanged pitch.
+    constexpr double max_correction = 0.005;
     const double excess_seconds =
         static_cast<double>(lowest_fill - fifo_headroom) / native_sample_rate;
     system.frame_limiter.SetAudioClockCorrection(
